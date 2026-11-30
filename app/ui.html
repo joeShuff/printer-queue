@@ -9,10 +9,10 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;500&display=swap"/>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap"/>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { background: #F4F6F8; font-family: 'Roboto', sans-serif; color: #1C2B3A; }
+    body { background: #F4F6F8; font-family: 'IBM Plex Sans', sans-serif; color: #1C2B3A; }
     ::-webkit-scrollbar { width: 6px; }
     ::-webkit-scrollbar-track { background: var(--bg); }
     ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
@@ -33,6 +33,47 @@
     .ripple:active::after { opacity: 0.12; }
 
     input[type=number]::-webkit-inner-spin-button { opacity: 1; }
+
+    /* Visual direction: a precise, quiet 3D-printing workbench.
+       Adapted from Unslop by Damir Sokolovsky, CC BY 4.0. */
+    body { background:#F5F5F3; color:#222626; }
+    button, input, select { font: inherit; }
+    button { -webkit-tap-highlight-color: transparent; }
+    button:focus-visible, input:focus-visible, select:focus-visible {
+      outline:2px solid #A94F2D !important;
+      outline-offset:2px;
+    }
+    .elev-1, .elev-2, .elev-3 {
+      box-shadow:none !important;
+    }
+    .elev-1 { border:1px solid var(--border); }
+    .elev-2, .elev-3 { border:1px solid var(--border); }
+    .ripple::after { display:none !important; }
+    #root main { max-width:1184px !important; padding:24px !important; gap:20px !important; }
+    #root header { box-shadow:none !important; border-bottom:1px solid rgba(255,255,255,.10); padding-left:24px !important; padding-right:24px !important; }
+    #root button { border-radius:8px; transition:background-color .16s ease,border-color .16s ease,color .16s ease,opacity .16s ease; }
+    #root button:disabled { cursor:not-allowed; }
+    #root .elev-1 { border-radius:12px !important; }
+    #root .elev-3 { box-shadow:0 12px 32px rgba(0,0,0,.16) !important; }
+    #root input, #root select { border-radius:8px !important; }
+    #root .stats-grid > div, #root .stats-grid > button { min-height:76px; }
+    #root .stats-grid > div span:first-child,
+    #root .stats-grid > button span:first-child { font-weight:500 !important; font-variant-numeric:tabular-nums; }
+    #root .stats-grid > div span:last-child,
+    #root .stats-grid > button span:last-child { text-transform:none !important; letter-spacing:0 !important; }
+    #root [style*="text-transform"] { text-transform:none !important; }
+    #root [style*="letter-spacing"] { letter-spacing:0 !important; }
+    #root [style*="letterSpacing"] { letter-spacing:0 !important; }
+    #root [style*="transition:width 0.7s"] { transition:none !important; }
+    #root img { image-rendering:auto; }
+    @media (max-width:639px) {
+      #root main { padding:16px 12px !important; gap:16px !important; }
+      #root header { padding-left:12px !important; padding-right:12px !important; }
+      #root .stats-grid > div, #root .stats-grid > button { min-height:64px; }
+    }
+    @media (prefers-reduced-motion:reduce) {
+      *, *::before, *::after { scroll-behavior:auto !important; animation-duration:.01ms !important; transition-duration:.01ms !important; }
+    }
   </style>
 </head>
 <body>
@@ -45,42 +86,43 @@ const API = "";
 // ── Palette ──────────────────────────────────────────────────────────────────
 function makepalette(dark) {
   return dark ? {
-    primary:    "#1A237E",
-    teal:       "#4DB6AC",
-    tealLight:  "#004D40",
-    surface:    "#1E1E2E",
-    bg:         "#121220",
-    border:     "#2A2A40",
-    textPri:    "#E8EAF6",
-    textSec:    "#9FA8DA",
-    textMuted:  "#5C6BC0",
-    error:      "#EF9A9A",
-    errorBg:    "#37141A",
-    warning:    "#FFCC80",
-    warningBg:  "#3E2A00",
-    success:    "#A5D6A7",
-    successBg:  "#1B3A1F",
-    info:       "#90CAF9",
-    infoBg:     "#0D2137",
+    primary:    "#202425",
+    teal:       "#D58A5A",
+    tealLight:  "#3A2B24",
+    surface:    "#242829",
+    bg:         "#191D1E",
+    border:     "#383E3F",
+    textPri:    "#F0F1ED",
+    textSec:    "#B8BFBD",
+    textMuted:  "#929B98",
+    error:      "#F08B83",
+    errorBg:    "#402725",
+    warning:    "#E8B66B",
+    warningBg:  "#3B3020",
+    success:    "#83C49A",
+    successBg:  "#26382D",
+    info:       "#9AB8D1",
+    infoBg:     "#29343D",
   } : {
-    primary:    "#1C2B3A",
-    teal:       "#00897B",
-    tealLight:  "#E0F2F1",
+    primary:    "#292D2E",
+    teal:       "#A94F2D",
+    tealLight:  "#F4E8E1",
     surface:    "#FFFFFF",
-    bg:         "#F4F6F8",
-    border:     "#E0E5EA",
-    textPri:    "#1C2B3A",
-    textSec:    "#546E7A",
-    textMuted:  "#90A4AE",
-    error:      "#C62828",
-    errorBg:    "#FFEBEE",
-    warning:    "#E65100",
-    warningBg:  "#FFF3E0",
-    success:    "#2E7D32",
-    successBg:  "#E8F5E9",
-    info:       "#1565C0",
-    infoBg:     "#E3F2FD",
+    bg:         "#F5F5F3",
+    border:     "#E2E3DF",
+    textPri:    "#222626",
+    textSec:    "#555E5B",
+    textMuted:  "#747D79",
+    error:      "#B6423B",
+    errorBg:    "#F9EAE8",
+    warning:    "#94601D",
+    warningBg:  "#F6EFDF",
+    success:    "#34734A",
+    successBg:  "#E8F1E9",
+    info:       "#49677E",
+    infoBg:     "#E9EFF3",
   };
+}
 }
 
 const ThemeCtx = React.createContext(makepalette(false));
@@ -97,8 +139,7 @@ function fmt_time(s) {
 function fmt_size(b) {
   if (!b) return "—";
   if (b > 1e6) return `${(b/1e6).toFixed(1)} MB`;
-  if (b > 1e3) return `${Math.round(b/1e3)} KB`;
-  return `${b} B`;
+  if (b > 1e3) return `${Math.round(b/1e3)} KB`;  return `${b} B`;
 }
 function fmt_date(ts) {
   if (!ts) return "—";
@@ -192,13 +233,12 @@ function Stat({
   return (
     <div>
       <div style={{fontSize:11,color:C.textMuted,marginBottom:2,textTransform:"uppercase",letterSpacing:"0.05em"}}>{label}</div>
-      <div style={{fontSize:13,fontFamily:mono?"'Roboto Mono',monospace":undefined,color:color||C.textPri,fontWeight:500}}>
+      <div style={{fontSize:13,fontFamily:mono?"'IBM Plex Mono',monospace":undefined,color:color||C.textPri,fontWeight:500}}>
         {value ?? "—"}
       </div>
     </div>
   );
 }
-
 function Divider() {
   const C = useC();
   return <div style={{borderTop:`1px solid ${C.border}`,margin:"0 -16px"}}/>;
@@ -242,7 +282,7 @@ function ConnectionModal({
     return (
       <div style={{display:"flex",alignItems:"center",gap:12,padding:"10px 0",borderBottom:`1px solid ${C.border}`}}>
         <span style={{fontSize:12,color:C.textMuted,width:90,flexShrink:0}}>{label}</span>
-        <span style={{fontSize:13,fontFamily:"'Roboto Mono',monospace",color:C.textPri,flex:1,overflow:"hidden",textOverflow:"ellipsis"}}>{value||"—"}</span>
+        <span style={{fontSize:13,fontFamily:"'IBM Plex Mono',monospace",color:C.textPri,flex:1,overflow:"hidden",textOverflow:"ellipsis"}}>{value||"—"}</span>
         <button onClick={() => copy(label, value)} className="ripple" style={{
           fontSize:12,color:copied===label?C.success:C.teal,
           background:"none",border:"none",cursor:"pointer",
@@ -297,8 +337,7 @@ function FilamentPicker({
   job, liveSlots, onSave, onClose }) {
   const C = useC();
   const [selections, setSelections] = useState(() => {
-    const map = {};
-    (job.material_mappings||[]).forEach(m => { map[m.toolId] = {...m}; });
+    const map = {};    (job.material_mappings||[]).forEach(m => { map[m.toolId] = {...m}; });
     return map;
   });
 
@@ -397,8 +436,7 @@ function FilamentPicker({
         </div>
 
         <div style={{padding:"12px 20px",borderTop:`1px solid ${C.border}`,display:"flex",justifyContent:"flex-end",gap:8}}>
-          <Btn onClick={onClose} variant="ghost">Cancel</Btn>
-          <Btn onClick={save} variant="primary">Save mappings</Btn>
+          <Btn onClick={onClose} variant="ghost">Cancel</Btn>          <Btn onClick={save} variant="primary">Save mappings</Btn>
         </div>
       </div>
     </div>
@@ -497,8 +535,7 @@ function PrinterPanel({
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Filament operation failed");
       setFilamentMessage(kind === "action" ? `${payload.action} command sent for slot ${payload.slot}` : `Slot ${payload.slot} updated`);
-      if (onRefresh) await onRefresh();
-    } catch (error) {
+      if (onRefresh) await onRefresh();    } catch (error) {
       setFilamentMessage(error.message);
     } finally {
       setFilamentBusy(null);
@@ -525,7 +562,7 @@ function PrinterPanel({
             <span style={{
               fontSize:11,fontWeight:500,padding:"2px 8px",borderRadius:99,
               background:sc.bg, color:sc.text, marginLeft:4,
-            }}>{state.toUpperCase()}</span>
+            }}>{state}</span>
           </div>
           <div style={{display:"flex",alignItems:"center",gap:4}}>
             {loading && <svg style={{animation:"spin 0.8s linear infinite",width:14,height:14,opacity:0.5}} viewBox="0 0 24 24" fill="none">
@@ -597,8 +634,7 @@ function PrinterPanel({
                 <span style={{fontSize:13,fontWeight:500}}>{activeSlot.materialName}</span>
                 <span style={{fontSize:12,color:C.textMuted}}>Slot {activeSlot.slotId}</span>
               </div>
-            ) : (
-              <span style={{fontSize:13,color:C.textMuted}}>—</span>
+            ) : (              <span style={{fontSize:13,color:C.textMuted}}>—</span>
             )}
           </div>
         </div>
@@ -606,7 +642,7 @@ function PrinterPanel({
         {/* Error */}
         {printer?.error_code && (
           <div style={{margin:"0 16px 12px",padding:"10px 14px",borderRadius:6,background:C.errorBg,color:C.error,fontSize:13}}>
-            ⚠ {printer.error_code}
+            {printer.error_code}
           </div>
         )}
 
@@ -626,14 +662,14 @@ function PrinterPanel({
               )}
               <Btn onClick={() => { if(confirm("Cancel the current print?")) onControl("jobCtl_cmd",{action:"cancel"}); }}
                    variant="danger" size="sm">
-                ✕ Cancel
+                Cancel
               </Btn>
             </>
           )}
           <div style={{marginLeft:"auto"}}>
             <Btn onClick={() => onControl("lightControl_cmd",{status:printer?.light==="open"?"close":"open"})}
                  variant="ghost" size="sm">
-              💡 {printer?.light==="open" ? "On" : "Off"}
+              Light · {printer?.light==="open" ? "On" : "Off"}
             </Btn>
           </div>
         </div>
@@ -643,7 +679,7 @@ function PrinterPanel({
           <div style={{padding:"12px 16px",display:"flex",alignItems:"center",gap:12,borderTop:`1px solid ${C.border}`,background:C.successBg}}>
             <span style={{fontSize:13,color:C.success,flex:1}}>Print complete — bed clear?</span>
             <Btn onClick={() => onControl("stateCtrl_cmd",{action:"setClearPlatform"})} variant="primary" size="sm">
-              ✓ Clear platform
+              Clear platform
             </Btn>
           </div>
         )}
@@ -697,8 +733,7 @@ function PrinterPanel({
                 const isCurrent = Number(slot.slotId) === Number(currentSlot);
                 const busy = !!filamentBusy;
                 return (
-                  <div key={slot.slotId} style={{border:`1px solid ${isCurrent?C.teal:C.border}`,background:isCurrent?C.tealLight:C.bg,borderRadius:8,padding:10,minWidth:0}}>
-                    <div style={{display:"flex",alignItems:"center",gap:7,marginBottom:8}}>
+                  <div key={slot.slotId} style={{border:`1px solid ${isCurrent?C.teal:C.border}`,background:isCurrent?C.tealLight:C.bg,borderRadius:8,padding:10,minWidth:0}}>                    <div style={{display:"flex",alignItems:"center",gap:7,marginBottom:8}}>
                       <span style={{width:18,height:18,borderRadius:5,background:`#${draft.color}`,border:`1px solid ${C.border}`,flexShrink:0}}/>
                       <strong style={{fontSize:12}}>Slot {slot.slotId}</strong>
                       <span style={{fontSize:11,color:C.textMuted,marginLeft:"auto"}}>{isCurrent?"In extruder":slot.hasFilament?"Loaded":"Empty"}</span>
@@ -797,8 +832,7 @@ function PrinterPanel({
             {/* Extra stats */}
             <div style={{display:"grid",gridTemplateColumns:"repeat(2,1fr)",gap:1,background:C.border}}>
               {[
-                {label:"Speed",         value: printer?.current_speed!=null ? `${printer.current_speed} mm/s (${printer?.print_speed??100}%)` : "—"},
-                {label:"Cooling fan",   value: printer?.cooling_fan!=null ? `${printer.cooling_fan}%` : "—"},
+                {label:"Speed",         value: printer?.current_speed!=null ? `${printer.current_speed} mm/s (${printer?.print_speed??100}%)` : "—"},                {label:"Cooling fan",   value: printer?.cooling_fan!=null ? `${printer.cooling_fan}%` : "—"},
                 {label:"Chamber fan",   value: printer?.chamber_fan!=null ? `${printer.chamber_fan}%` : "—"},
                 {label:"Z offset",      value: printer?.z_offset!=null ? `${printer.z_offset}mm` : "—"},
                 {label:"Door",          value: printer?.door_open ? "Open" : "Closed"},
@@ -897,8 +931,7 @@ function JobCard({
               <IconBtn onClick={() => doAction("delete",()=>onDelete(job.id))}
                        title="Remove" danger icon={
                 <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/>
-                </svg>
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/>                </svg>
               }/>
             )}
           </div>
@@ -997,8 +1030,7 @@ function QueueList({
     </div>
   );
 
-  return (
-    <div style={{display:"flex",flexDirection:"column",gap:10}}>
+  return (    <div style={{display:"flex",flexDirection:"column",gap:10}}>
       {queued.map(job => (
         <div key={job.id}
              draggable
@@ -1097,7 +1129,6 @@ function App() {
   const sendNext   = () => action("next",  "/queue/next",    "POST", d=>`Sent: ${d.job?.filename}`);
   const clearQueue = () => action("clear", "/queue/clear",   "POST", d=>`Cleared ${d.cleared} job${d.cleared!==1?"s":""}`);
   const purge      = () => action("purge", "/queue/cleanup", "POST", d=>`Purged ${d.purged_rows} rows, ${d.removed_files.length} files`);
-
   async function deleteJob(id) {
     try { await fetch(`${API}/queue/${id}`,{method:"DELETE"}); await refresh(); }
     catch(e) { toast(e.message,"error"); }
@@ -1197,8 +1228,7 @@ function App() {
             <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/>
             </svg>
-            <span className="sm-show">Clear</span>
-          </Btn>
+            <span className="sm-show">Clear</span>          </Btn>
           <Btn onClick={purge} loading={loadingAction==="purge"}
                variant="ghost" size="sm" title="Purge deleted jobs and files">
             <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1228,7 +1258,7 @@ function App() {
         </div>
       </header>
 
-      <main style={{maxWidth:800,margin:"0 auto",padding:"16px 12px",display:"flex",flexDirection:"column",gap:14}}>
+      <main style={{maxWidth:1184,margin:"0 auto",padding:"24px",display:"flex",flexDirection:"column",gap:20}}>
 
         <PrinterPanel printer={status?.printer} loading={loadingStatus} onControl={controlPrinter} onRefresh={refresh}/>
 
@@ -1297,8 +1327,7 @@ function App() {
           .sm-hide { display: inline; }
           .sm-row { }
         }
-        .ripple { position: relative; overflow: hidden; }
-        .ripple::after {
+        .ripple { position: relative; overflow: hidden; }        .ripple::after {
           content: ''; position: absolute; inset: 0;
           background: currentColor; opacity: 0; transition: opacity 0.15s;
           pointer-events: none;
