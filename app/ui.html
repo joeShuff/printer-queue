@@ -290,6 +290,7 @@ function Toast({
 // behind it come from the browser. First focus goes to the first live control.
 function Modal({ title, subtitle, onClose, maxWidth=480, children }) {
   const C = useC();
+  useScrollLock();
   const ref = React.useRef(null);
   const titleId = React.useId();
   useEffect(() => {
@@ -317,7 +318,7 @@ function Modal({ title, subtitle, onClose, maxWidth=480, children }) {
           </svg>
         }/>
       </div>
-      <div className="pq-dialog-body" style={{overflowY:"auto"}}>{children}</div>
+      <div className="pq-dialog-body" style={{overflowY:"auto",overscrollBehavior:"contain"}}>{children}</div>
     </dialog>
   );
 }
