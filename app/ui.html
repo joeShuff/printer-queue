@@ -712,12 +712,12 @@ function PrinterPanel({
             </>
           )}
           <div style={{marginLeft:"auto",display:"flex",gap:8,flexWrap:"wrap"}}>
-            <Btn onClick={() => setShowTemps(true)} variant="ghost" size="sm">Temperature</Btn>
+            <Btn onClick={() => setShowTemps(true)} variant="default" size="sm">Temperature</Btn>
             {printer?.has_matl_station && (
-              <Btn onClick={() => setShowFilament(true)} variant="ghost" size="sm">Filament</Btn>
+              <Btn onClick={() => setShowFilament(true)} variant="default" size="sm">Filament</Btn>
             )}
             <Btn onClick={() => onControl("lightControl_cmd",{status:printer?.light==="open"?"close":"open"})}
-                 variant="ghost" size="sm">
+                 variant="default" size="sm">
               Light · {printer?.light==="open" ? "On" : "Off"}
             </Btn>
           </div>
