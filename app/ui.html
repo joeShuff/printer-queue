@@ -259,6 +259,42 @@ function Toast({
   );
 }
 
+// ── Generic Modal ─────────────────────────────────────────────────────────────
+function Modal({ title, subtitle, onClose, maxWidth=480, children }) {
+  const C = useC();
+  useEffect(() => {
+    const onKey = e => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div onClick={onClose} style={{
+      position:"fixed",inset:0,zIndex:50,
+      background:"rgba(28,43,58,0.5)",
+      display:"flex",alignItems:"center",justifyContent:"center",padding:16,
+      backdropFilter:"blur(2px)",
+    }}>
+      <div onClick={e=>e.stopPropagation()} className="elev-3" style={{
+        background:C.surface,borderRadius:12,width:"100%",maxWidth,maxHeight:"calc(100vh - 32px)",
+        display:"flex",flexDirection:"column",overflow:"hidden",
+      }}>
+        <div style={{padding:"16px 20px",borderBottom:`1px solid ${C.border}`,display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}>
+          <div style={{minWidth:0}}>
+            <div style={{fontWeight:500,fontSize:15}}>{title}</div>
+            {subtitle && <div style={{marginTop:4}}>{subtitle}</div>}
+          </div>
+          <IconBtn onClick={onClose} title="Close" icon={
+            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/>
+            </svg>
+          }/>
+        </div>
+        <div style={{overflowY:"auto"}}>{children}</div>
+      </div>
+    </div>
+  );
+}
+
 // ── Connection Modal ───────────────────────────────────────────────────────────
 function ConnectionModal({
   onClose }) {
@@ -479,6 +515,8 @@ function PrinterPanel({
   const [nozzleTempDraft, setNozzleTempDraft] = useState("0");
   const [temperatureBusy, setTemperatureBusy] = useState(null);
   const [temperatureMessage, setTemperatureMessage] = useState("");
+  const [showTemps, setShowTemps] = useState(false);
+  const [showFilament, setShowFilament] = useState(false);
   const temperatureAvailable = ["ready","idle","completed","cancel"].includes(String(state).toLowerCase());
   const filamentAvailable = printer?.has_matl_station && ["ready","idle","completed","cancel"].includes(String(state).toLowerCase()) && !Number(printer?.ifs_state_action || 0);
 
@@ -665,7 +703,11 @@ function PrinterPanel({
               </Btn>
             </>
           )}
-          <div style={{marginLeft:"auto"}}>
+          <div style={{marginLeft:"auto",display:"flex",gap:8,flexWrap:"wrap"}}>
+            <Btn onClick={() => setShowTemps(true)} variant="ghost" size="sm">🌡 Temperature</Btn>
+            {printer?.has_matl_station && (
+              <Btn onClick={() => setShowFilament(true)} variant="ghost" size="sm">🧵 Filament</Btn>
+            )}
             <Btn onClick={() => onControl("lightControl_cmd",{status:printer?.light==="open"?"close":"open"})}
                  variant="ghost" size="sm">
               Light · {printer?.light==="open" ? "On" : "Off"}
@@ -684,11 +726,10 @@ function PrinterPanel({
         )}
 
         {/* Temperature controls */}
-        <div style={{padding:"14px 16px",borderTop:`1px solid ${C.border}`}}>
-          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
-            <div style={{fontSize:12,fontWeight:600,color:C.textPri,textTransform:"uppercase",letterSpacing:"0.05em"}}>Temperature control</div>
-            <Chip label={temperatureAvailable ? "Ready" : "Printer busy"} color={temperatureAvailable ? C.success : C.warning}/>
-          </div>
+        {showTemps && (
+        <Modal title="Temperature control" onClose={() => setShowTemps(false)}
+               subtitle={<Chip label={temperatureAvailable ? "Ready" : "Printer busy"} color={temperatureAvailable ? C.success : C.warning}/>}>
+        <div style={{padding:"16px 20px"}}>
           <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:10}}>
             <div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:8,padding:10,minWidth:0}}>
               <div style={{fontSize:12,fontWeight:500,color:C.textPri,marginBottom:6}}>Bed</div>
@@ -718,14 +759,14 @@ function PrinterPanel({
           {temperatureMessage && <div style={{fontSize:12,color:temperatureMessage.toLowerCase().includes("failed")||temperatureMessage.toLowerCase().includes("only available")?C.error:C.success,marginTop:8}}>{temperatureMessage}</div>}
           <div style={{fontSize:11,color:C.textMuted,marginTop:8}}>Heaters can be controlled independently. Controls are disabled while a print is active.</div>
         </div>
+        </Modal>
+        )}
 
         {/* Filament management */}
-        {printer?.has_matl_station && (
-          <div style={{padding:"14px 16px",borderTop:`1px solid ${C.border}`}}>
-            <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
-              <div style={{fontSize:12,fontWeight:600,color:C.textPri,textTransform:"uppercase",letterSpacing:"0.05em"}}>Filament management</div>
-              <Chip label={Number(printer?.ifs_state_action||0) ? "IFS busy" : filamentAvailable ? "Ready" : "Printer busy"} color={filamentAvailable?C.success:C.warning} />
-            </div>
+        {showFilament && printer?.has_matl_station && (
+          <Modal title="Filament management" maxWidth={560} onClose={() => setShowFilament(false)}
+                 subtitle={<Chip label={Number(printer?.ifs_state_action||0) ? "IFS busy" : filamentAvailable ? "Ready" : "Printer busy"} color={filamentAvailable?C.success:C.warning} />}>
+          <div style={{padding:"16px 20px"}}>
             <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:10}}>
               {slotInfos.map(slot => {
                 const draft = slotDrafts[slot.slotId] || {material_name:slot.materialName||"PLA",color:(slot.materialColor||"#FFFFFF").replace("#","")};
@@ -764,6 +805,7 @@ function PrinterPanel({
             {filamentMessage && <div style={{fontSize:12,color:filamentMessage.toLowerCase().includes("failed")||filamentMessage.toLowerCase().includes("error")?C.error:C.textSec,marginTop:8}}>{filamentMessage}</div>}
             <div style={{fontSize:10,color:C.textMuted,marginTop:8}}>Load and unload are only enabled while the printer is idle. Slot metadata changes are sent to the printer.</div>
           </div>
+          </Modal>
         )}
 
         {/* Expand toggle */}
