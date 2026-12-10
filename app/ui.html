@@ -71,7 +71,14 @@
       #root header { padding-left:12px !important; padding-right:12px !important; }
       #root .stats-grid > div, #root .stats-grid > button { min-height:64px; }
     }
+    /* Modal dialog: fades in, panel scales from 0.96; reduced motion keeps only the fade */
+    .pq-dialog { position:fixed; inset:0; margin:auto; padding:0; border:0; border-radius:12px; width:calc(100% - 32px); height:fit-content; max-height:min(85dvh, 44rem); overflow:hidden; }
+    .pq-dialog[open] { display:flex; flex-direction:column; animation:pq-dialog-in 420ms cubic-bezier(.16,1,.3,1); }
+    .pq-dialog::backdrop { background:var(--scrim); animation:pq-fade-in 420ms cubic-bezier(.16,1,.3,1); }
+    @keyframes pq-dialog-in { from { opacity:0; transform:scale(.96); } }
+    @keyframes pq-fade-in { from { opacity:0; } }
     @media (prefers-reduced-motion:reduce) {
+      .pq-dialog[open], .pq-dialog::backdrop { animation:pq-fade-in 150ms linear !important; }
       *, *::before, *::after { scroll-behavior:auto !important; animation-duration:.01ms !important; transition-duration:.01ms !important; }
     }
   </style>
@@ -260,38 +267,39 @@ function Toast({
 }
 
 // ── Generic Modal ─────────────────────────────────────────────────────────────
+// Native <dialog> opened with showModal(): focus trap, Escape and an inert page
+// behind it come from the browser. First focus goes to the first live control.
 function Modal({ title, subtitle, onClose, maxWidth=480, children }) {
   const C = useC();
+  const ref = React.useRef(null);
+  const titleId = React.useId();
   useEffect(() => {
-    const onKey = e => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    const dialog = ref.current;
+    if (!dialog.open) dialog.showModal();
+    const first = dialog.querySelector(".pq-dialog-body :is(input,select,textarea,button):not(:disabled)");
+    (first || dialog.querySelector("button")).focus();
+  }, []);
   return (
-    <div onClick={onClose} style={{
-      position:"fixed",inset:0,zIndex:50,
-      background:"rgba(28,43,58,0.5)",
-      display:"flex",alignItems:"center",justifyContent:"center",padding:16,
-      backdropFilter:"blur(2px)",
-    }}>
-      <div onClick={e=>e.stopPropagation()} className="elev-3" style={{
-        background:C.surface,borderRadius:12,width:"100%",maxWidth,maxHeight:"calc(100vh - 32px)",
-        display:"flex",flexDirection:"column",overflow:"hidden",
+    <dialog ref={ref} className="pq-dialog elev-3" aria-labelledby={titleId}
+      onCancel={e => { e.preventDefault(); onClose(); }}
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      style={{
+        "--scrim": `color-mix(in srgb, ${C.primary} 55%, transparent)`,
+        background:C.surface, color:C.textPri, maxWidth,
       }}>
-        <div style={{padding:"16px 20px",borderBottom:`1px solid ${C.border}`,display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}>
-          <div style={{minWidth:0}}>
-            <div style={{fontWeight:500,fontSize:15}}>{title}</div>
-            {subtitle && <div style={{marginTop:4}}>{subtitle}</div>}
-          </div>
-          <IconBtn onClick={onClose} title="Close" icon={
-            <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/>
-            </svg>
-          }/>
+      <div style={{padding:"16px 20px",borderBottom:`1px solid ${C.border}`,display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}>
+        <div style={{minWidth:0}}>
+          <h2 id={titleId} style={{fontWeight:500,fontSize:15}}>{title}</h2>
+          {subtitle && <div style={{marginTop:4}}>{subtitle}</div>}
         </div>
-        <div style={{overflowY:"auto"}}>{children}</div>
+        <IconBtn onClick={onClose} title="Close" icon={
+          <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/>
+          </svg>
+        }/>
       </div>
-    </div>
+      <div className="pq-dialog-body" style={{overflowY:"auto"}}>{children}</div>
+    </dialog>
   );
 }
 
@@ -704,9 +712,9 @@ function PrinterPanel({
             </>
           )}
           <div style={{marginLeft:"auto",display:"flex",gap:8,flexWrap:"wrap"}}>
-            <Btn onClick={() => setShowTemps(true)} variant="ghost" size="sm">🌡 Temperature</Btn>
+            <Btn onClick={() => setShowTemps(true)} variant="ghost" size="sm">Temperature</Btn>
             {printer?.has_matl_station && (
-              <Btn onClick={() => setShowFilament(true)} variant="ghost" size="sm">🧵 Filament</Btn>
+              <Btn onClick={() => setShowFilament(true)} variant="ghost" size="sm">Filament</Btn>
             )}
             <Btn onClick={() => onControl("lightControl_cmd",{status:printer?.light==="open"?"close":"open"})}
                  variant="ghost" size="sm">
