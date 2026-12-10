@@ -81,6 +81,25 @@
 
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback } = React;
+
+// Freeze the page behind an open modal. position:fixed is needed for iOS Safari,
+// which ignores overflow:hidden on <body>. A counter handles stacked modals.
+let scrollLocks = 0, lockedScrollY = 0;
+function useScrollLock() {
+  useEffect(() => {
+    const body = document.body;
+    if (scrollLocks++ === 0) {
+      lockedScrollY = window.scrollY;
+      Object.assign(body.style, {position:"fixed", top:`-${lockedScrollY}px`, left:"0", right:"0", overflow:"hidden"});
+    }
+    return () => {
+      if (--scrollLocks === 0) {
+        Object.assign(body.style, {position:"", top:"", left:"", right:"", overflow:""});
+        window.scrollTo(0, lockedScrollY);
+      }
+    };
+  }, []);
+}
 const API = "";
 
 // ── Palette ──────────────────────────────────────────────────────────────────
@@ -263,6 +282,7 @@ function Toast({
 function ConnectionModal({
   onClose }) {
   const C = useC();
+  useScrollLock();
   const [info, setInfo] = useState(null);
   const [copied, setCopied] = useState(null);
 
@@ -293,7 +313,7 @@ function ConnectionModal({
 
   return (
     <div onClick={onClose} style={{
-      position:"fixed",inset:0,zIndex:50,
+      position:"fixed",inset:0,zIndex:50,overscrollBehavior:"contain",
       background:"rgba(28,43,58,0.5)",
       display:"flex",alignItems:"center",justifyContent:"center",padding:16,
       backdropFilter:"blur(2px)",
@@ -335,6 +355,7 @@ function ConnectionModal({
 function FilamentPicker({
   job, liveSlots, onSave, onClose }) {
   const C = useC();
+  useScrollLock();
   const [selections, setSelections] = useState(() => {
     const map = {};    (job.material_mappings||[]).forEach(m => { map[m.toolId] = {...m}; });
     return map;
@@ -363,7 +384,7 @@ function FilamentPicker({
 
   return (
     <div onClick={onClose} style={{
-      position:"fixed",inset:0,zIndex:50,
+      position:"fixed",inset:0,zIndex:50,overscrollBehavior:"contain",
       background:"rgba(28,43,58,0.5)",
       display:"flex",alignItems:"center",justifyContent:"center",padding:16,
       backdropFilter:"blur(2px)",
