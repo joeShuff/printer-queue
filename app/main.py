@@ -772,8 +772,6 @@ async def filament_action(body: FilamentActionRequest) -> dict[str, Any]:
         slot_info = next((item for item in matl.get("slotInfos", []) if int(item.get("slotId", 0)) == slot), None)
         if not slot_info or not slot_info.get("hasFilament"):
             raise HTTPException(status_code=409, detail=f"Slot {slot} does not have filament detected")
-        if action == "unload" and int(matl.get("currentSlot", 0) or 0) != slot:
-            raise HTTPException(status_code=409, detail=f"Slot {slot} is not the currently loaded slot")
 
     result = await _proxy("/control", {
         "serialNumber": settings.PRINTER_SERIAL,
