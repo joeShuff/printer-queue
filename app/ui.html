@@ -80,7 +80,7 @@
 <div id="root"></div>
 
 <script type="text/babel" data-presets="react">
-const { useState, useEffect, useCallback } = React;
+const { useState, useEffect, useCallback, useRef, useLayoutEffect } = React;
 
 // Freeze the page behind an open modal. position:fixed is needed for iOS Safari,
 // which ignores overflow:hidden on <body>. A counter handles stacked modals.
@@ -1022,24 +1022,104 @@ function JobCard({
 function QueueList({
   queued, display, nextId, liveSlots, onDelete, onRequeue, onSend, onChangeMappings, onReorder }) {
   const C = useC();
+  const listRef  = useRef(null);
+  const drag     = useRef(null);   // {id, pointerId, grabY, lastY, start, raf} while a row is held
+  const orderRef = useRef(null);   // preview order while dragging / saving
   const [dragId, setDragId] = useState(null);
-  const [overId, setOverId] = useState(null);
+  const [order,  setOrder]  = useState(null);
   const nonQueued = display.filter(j => j.status !== "queued");
 
-  function handleDragStart(e, id) { setDragId(id); e.dataTransfer.effectAllowed="move"; }
-  function handleDragOver(e, id)  { e.preventDefault(); if(id!==dragId) setOverId(id); }
-  function handleDragEnd()        { setDragId(null); setOverId(null); }
-  function handleDrop(e, targetId) {
+  // Show the preview order while dragging; drop ids that vanished, append new ones.
+  const byId = new Map(queued.map(j => [j.id, j]));
+  const ids = order
+    ? [...order.filter(id => byId.has(id)), ...queued.map(j => j.id).filter(id => !order.includes(id))]
+    : queued.map(j => j.id);
+
+  const rowEl = id => listRef.current?.querySelector(`[data-queue-row="${id}"]`);
+  const setPreview = next => { orderRef.current = next; setOrder(next); };
+
+  // Pointer events instead of HTML5 drag-and-drop: native DnD never starts from a
+  // touch, so reordering did nothing on phones/tablets (and in the HA app).
+  // Keep the held row under the pointer, offset from its natural slot.
+  function place() {
+    const d = drag.current, el = d && rowEl(d.id);
+    if (!el) return;
+    const top = listRef.current.getBoundingClientRect().top;
+    el.style.transform = `translateY(${d.lastY - top - d.grabY - el.offsetTop}px)`;
+  }
+  useLayoutEffect(place, [order]);
+
+  function reposition() {
+    const d = drag.current;
+    const y = d.lastY - listRef.current.getBoundingClientRect().top;
+    const others = orderRef.current.filter(id => id !== d.id);
+    const idx = others.filter(id => {
+      const el = rowEl(id);
+      return el && y > el.offsetTop + el.offsetHeight / 2;
+    }).length;
+    const next = [...others];
+    next.splice(idx, 0, d.id);
+    if (next.join() !== orderRef.current.join()) setPreview(next); else place();
+  }
+
+  function onPointerDown(e, id) {
+    if (e.button !== 0 || drag.current) return;
     e.preventDefault();
-    if (dragId===targetId) { setDragId(null); setOverId(null); return; }
-    const ids = queued.map(j=>j.id);
-    const from = ids.indexOf(dragId), to = ids.indexOf(targetId);
-    if (from===-1||to===-1) return;
-    const reordered = [...ids];
-    reordered.splice(from,1);
-    reordered.splice(to,0,dragId);
-    setDragId(null); setOverId(null);
-    onReorder(reordered);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = {
+      id, pointerId: e.pointerId, lastY: e.clientY, start: ids,
+      grabY: e.clientY - rowEl(id).getBoundingClientRect().top,
+    };
+    // Scroll the page when the pointer nears the top/bottom edge.
+    const tick = () => {
+      const d = drag.current;
+      if (!d) return;
+      const edge = 70, h = window.innerHeight;
+      const v = d.lastY < edge ? -(edge - d.lastY) / 4 : d.lastY > h - edge ? (d.lastY - h + edge) / 4 : 0;
+      if (v) { window.scrollBy(0, v); reposition(); }
+      d.raf = requestAnimationFrame(tick);
+    };
+    drag.current.raf = requestAnimationFrame(tick);
+    setDragId(id);
+    setPreview(ids);
+  }
+
+  function onPointerMove(e) {
+    const d = drag.current;
+    if (!d || e.pointerId !== d.pointerId) return;
+    d.lastY = e.clientY;
+    reposition();
+  }
+
+  async function commit(final, start) {
+    if (final.join() !== start.join()) {
+      try { await onReorder(final); } catch {}
+    }
+    if (!drag.current) setPreview(null);
+  }
+
+  function finish(e, keep) {
+    const d = drag.current;
+    if (!d || e.pointerId !== d.pointerId) return;
+    drag.current = null;
+    cancelAnimationFrame(d.raf);
+    const el = rowEl(d.id);
+    if (el) el.style.transform = "";
+    setDragId(null);
+    commit(keep ? orderRef.current : d.start, d.start);
+  }
+
+  // Keyboard fallback on the handle: arrow keys move the job one slot.
+  function onKeyDown(e, id) {
+    const dir = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+    const from = ids.indexOf(id), to = from + dir;
+    if (!dir || drag.current || to < 0 || to >= ids.length) return;
+    e.preventDefault();
+    const next = [...ids];
+    next.splice(from, 1);
+    next.splice(to, 0, id);
+    setPreview(next);
+    commit(next, ids).then(() => rowEl(id)?.querySelector("[data-drag-handle]")?.focus());
   }
 
   if (display.length===0) return (
@@ -1053,36 +1133,45 @@ function QueueList({
     </div>
   );
 
-  return (    <div style={{display:"flex",flexDirection:"column",gap:10}}>
-      {queued.map(job => (
+  return (
+    <div style={{display:"flex",flexDirection:"column",gap:10}}>
+      <div ref={listRef} style={{position:"relative",display:"flex",flexDirection:"column",gap:10}}>
+      {ids.map(id => byId.get(id)).map(job => (
         <div key={job.id}
-             draggable
-             onDragStart={e=>handleDragStart(e,job.id)}
-             onDragOver={e=>handleDragOver(e,job.id)}
-             onDrop={e=>handleDrop(e,job.id)}
-             onDragEnd={handleDragEnd}
+             data-queue-row={job.id}
              style={{
                display:"flex", gap:0, alignItems:"stretch",
-               opacity: dragId===job.id ? 0.45 : 1,
-               outline: overId===job.id&&dragId!==job.id ? `2px solid ${C.teal}` : "none",
-               outlineOffset:2, borderRadius:10,
-               transition:"opacity 0.15s",
+               position:"relative", zIndex: dragId===job.id ? 2 : "auto",
              }}>
-          <div style={{
-            display:"flex",alignItems:"center",paddingLeft:4,paddingRight:8,
-            cursor:"grab",color:C.textMuted,flexShrink:0,
+          <div data-drag-handle
+               role="button" tabIndex={0}
+               aria-label={`Reorder ${job.filename}`} title="Drag to reorder"
+               onPointerDown={e=>onPointerDown(e,job.id)}
+               onPointerMove={onPointerMove}
+               onPointerUp={e=>finish(e,true)}
+               onPointerCancel={e=>finish(e,false)}
+               onKeyDown={e=>onKeyDown(e,job.id)}
+               style={{
+            display:"flex",alignItems:"center",paddingLeft:6,paddingRight:10,
+            cursor: dragId===job.id ? "grabbing" : "grab",
+            color: dragId===job.id ? C.teal : C.textMuted, flexShrink:0,
+            touchAction:"none", userSelect:"none", WebkitUserSelect:"none",
           }}>
             <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 8h16M4 16h16"/>
             </svg>
           </div>
-          <div style={{flex:1,minWidth:0}}>
+          <div style={{
+            flex:1, minWidth:0, borderRadius:10,
+            boxShadow: dragId===job.id ? "0 12px 28px rgba(28,43,58,0.25)" : "none",
+          }}>
             <JobCard job={job} onDelete={onDelete} onRequeue={onRequeue}
                      onSend={onSend} onChangeMappings={onChangeMappings}
                      liveSlots={liveSlots} isNext={job.id===nextId}/>
           </div>
         </div>
       ))}
+      </div>
       {nonQueued.map(job => (
         <JobCard key={job.id} job={job} onDelete={onDelete}
                  onRequeue={onRequeue} onSend={onSend}
