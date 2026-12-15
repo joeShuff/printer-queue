@@ -11,7 +11,8 @@ OrcaSlicer setup (FlashForge, not OctoPrint):
   IP:           <this server's IP>
   Port:         8898
   Serial:       same as PRINTER_SERIAL env var
-  Check Code:   same as PRINTER_CHECK_CODE env var
+  Check Code:   your own code from the UI's Connect dialog (the printer's
+                PRINTER_CHECK_CODE also works, and uploads as the admin)
 
 Endpoints
 ---------
@@ -114,6 +115,11 @@ OrcaSlicer connects to this server instead of the printer directly.
 Status and control requests are forwarded live to the real printer; uploads are intercepted and queued.
 
 Use `/queue/next` or per-job `/queue/{id}/send` to dispatch jobs when ready.
+
+Each user has their own queue. Every endpoint except `/health`, the `/auth/*`
+login endpoints and the FlashForge protocol endpoints needs a login: the UI's
+session cookie, or an API token from your account sent as
+`Authorization: Bearer <token>`.
 """,
     openapi_tags=TAGS,
     # When running as a HA addon, the supervisor sets INGRESS_PATH to the
