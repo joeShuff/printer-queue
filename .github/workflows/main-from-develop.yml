@@ -1,0 +1,26 @@
+name: Main only from develop
+
+# Fails any pull request into main whose source branch isn't develop.
+# Make "only-develop" a required status check on main (see AGENTS.md) so
+# such a PR can't be merged.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited]
+
+permissions: {}
+
+jobs:
+  only-develop:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check source branch
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ] || [ "$HEAD_REF" != "develop" ]; then
+            echo "::error::Pull requests into main must come from develop (this one is from $HEAD_REPO:$HEAD_REF). Change the base to develop."
+            exit 1
+          fi
+          echo "Source is develop."
