@@ -525,7 +525,7 @@ function FilamentPicker({
 
 // ── Printer Panel ─────────────────────────────────────────────────────────────
 function PrinterPanel({
-  printer, loading, onControl, onRefresh, isAdmin }) {
+  printer, loading, onControl, onRefresh, canPrinterSettings }) {
   const C = useC();
   const [expanded, setExpanded] = useState(false);
   const [showConn, setShowConn] = useState(false);
@@ -687,7 +687,7 @@ function PrinterPanel({
                 fontStyle:othersPrint ? "italic" : undefined,
                 whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",
                 marginBottom:8,
-              }}>{printer?.file || "—"}{isAdmin && printer?.owner ? <span style={{fontWeight:400,color:C.textMuted}}> · {printer.owner}</span> : null}</div>
+              }}>{printer?.file || "—"}{printer?.owner ? <span style={{fontWeight:400,color:C.textMuted}}> · {printer.owner}</span> : null}</div>
               {/* Progress bar */}
               <div style={{height:4,borderRadius:99,background:C.border,overflow:"hidden",marginBottom:6}}>
                 <div style={{
@@ -759,8 +759,8 @@ function PrinterPanel({
             </>
           )}
           <div style={{marginLeft:"auto",display:"flex",gap:8,flexWrap:"wrap"}}>
-            {isAdmin && <Btn onClick={() => setShowTemps(true)} variant="default" size="sm">Temperature</Btn>}
-            {isAdmin && printer?.has_matl_station && (
+            {canPrinterSettings && <Btn onClick={() => setShowTemps(true)} variant="default" size="sm">Temperature</Btn>}
+            {canPrinterSettings && printer?.has_matl_station && (
               <Btn onClick={() => setShowFilament(true)} variant="default" size="sm">Filament</Btn>
             )}
             <Btn onClick={() => onControl("lightControl_cmd",{status:printer?.light==="open"?"close":"open"})}
@@ -781,7 +781,7 @@ function PrinterPanel({
         )}
 
         {/* Temperature controls */}
-        {showTemps && isAdmin && (
+        {showTemps && canPrinterSettings && (
         <Modal title="Temperature control" onClose={() => setShowTemps(false)}
                subtitle={<Chip label={temperatureAvailable ? "Ready" : "Printer busy"} color={temperatureAvailable ? C.success : C.warning}/>}>
         <div style={{padding:"16px 20px"}}>
@@ -818,7 +818,7 @@ function PrinterPanel({
         )}
 
         {/* Filament management */}
-        {showFilament && isAdmin && printer?.has_matl_station && (
+        {showFilament && canPrinterSettings && printer?.has_matl_station && (
           <Modal title="Filament management" maxWidth={560} onClose={() => setShowFilament(false)}
                  subtitle={<Chip label={Number(printer?.ifs_state_action||0) ? "IFS busy" : filamentAvailable ? "Ready" : "Printer busy"} color={filamentAvailable?C.success:C.warning} />}>
           <div style={{padding:"16px 20px"}}>
@@ -1484,7 +1484,7 @@ function AccountModal({ me, onClose, onLogout, toast }) {
           <SectionTitle>API tokens</SectionTitle>
           <p style={{fontSize:12,color:C.textMuted,marginBottom:8,lineHeight:1.45}}>
             For Home Assistant and scripts. Send as <code>Authorization: Bearer &lt;token&gt;</code>.
-            A token acts as you{me.is_admin ? ", so yours can call admin endpoints like /queue/next" : ""}.
+            A token acts as you{me.can.send_next ? ", so yours can call admin endpoints like /queue/next" : ""}.
           </p>
           {tokens.map(t => (
             <div key={t.id} style={row}>
@@ -1615,7 +1615,8 @@ function AdminModal({ me, onClose, toast }) {
 // ── App ───────────────────────────────────────────────────────────────────────
 function App({ me, dark, toggleDark, onLogout }) {
   const C = makepalette(dark);
-  const isAdmin = me.is_admin;
+  // What this user may do comes from the server (access.capabilities).
+  const can = me.can;
   const [showAccount, setShowAccount] = useState(false);
   const [showAdmin,   setShowAdmin]   = useState(false);
   const [status,        setStatus]        = useState(null);
@@ -1737,7 +1738,7 @@ function App({ me, dark, toggleDark, onLogout }) {
         </div>
         <div style={{display:"flex",alignItems:"center",gap:6}}>
           <span style={{fontSize:12,opacity:0.5,marginRight:4}}>{jobs.length} job{jobs.length!==1?"s":""}</span>
-          {isAdmin && (
+          {can.send_next && (
           <Btn onClick={sendNext} disabled={!nextId} loading={loadingAction==="next"}
                variant="primary" size="sm">
             <span className="sm-show">Send Next</span>
@@ -1750,7 +1751,7 @@ function App({ me, dark, toggleDark, onLogout }) {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/>
             </svg>
             <span className="sm-show">Clear</span>          </Btn>
-          {isAdmin && (
+          {can.purge && (
           <Btn onClick={purge} loading={loadingAction==="purge"}
                variant="ghost" size="sm" title="Purge deleted jobs and files">
             <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1760,7 +1761,7 @@ function App({ me, dark, toggleDark, onLogout }) {
             <span className="sm-show">Purge</span>
           </Btn>
           )}
-          {isAdmin && (
+          {can.manage_users && (
             <button onClick={() => setShowAdmin(true)} title="Admin: users and signups" aria-label="Admin"
                     className="ripple" style={{
               background:"none",border:"none",cursor:"pointer",
@@ -1804,7 +1805,7 @@ function App({ me, dark, toggleDark, onLogout }) {
 
       <main style={{maxWidth:1184,margin:"0 auto",padding:"24px",display:"flex",flexDirection:"column",gap:20}}>
 
-        <PrinterPanel printer={status?.printer} loading={loadingStatus} onControl={controlPrinter} onRefresh={refresh} isAdmin={isAdmin}/>
+        <PrinterPanel printer={status?.printer} loading={loadingStatus} onControl={controlPrinter} onRefresh={refresh} canPrinterSettings={can.printer_settings}/>
 
         {/* Stats strip */}
         <div style={{display:"grid",gridTemplateColumns:"repeat(2,1fr)",gap:8}} className="stats-grid">
@@ -1842,7 +1843,7 @@ function App({ me, dark, toggleDark, onLogout }) {
           liveSlots={status?.printer?.slot_infos||[]}
           onDelete={deleteJob} onRequeue={requeueJob}
           onSend={sendSpecific} onChangeMappings={changeMappings}
-          showOwner={isAdmin}
+          showOwner={can.see_all_jobs}
           onReorder={async (orderedIds) => {
             try {
               await api("/queue/reorder",{method:"POST",body:{order:orderedIds}});
@@ -1854,7 +1855,7 @@ function App({ me, dark, toggleDark, onLogout }) {
 
       <Toast toasts={toasts}/>
       {showAccount && <AccountModal me={me} onClose={() => setShowAccount(false)} onLogout={onLogout} toast={toast}/>}
-      {showAdmin && isAdmin && <AdminModal me={me} onClose={() => setShowAdmin(false)} toast={toast}/>}
+      {showAdmin && can.manage_users && <AdminModal me={me} onClose={() => setShowAdmin(false)} toast={toast}/>}
 
       <style>{`
         @keyframes spin { to { transform: rotate(360deg); } }

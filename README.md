@@ -215,12 +215,15 @@ Also available on your running server at:
 ```
 printer-queue/
 ├── app/
+│   ├── access.py       # Who may do what: job ownership, print privacy, slicer codes
 │   ├── accounts.py     # Login, setup, account and admin endpoints
-│   ├── auth.py         # Passwords, sessions, API tokens, slicer codes
+│   ├── auth.py         # Passwords, sessions, API tokens, login middleware
 │   ├── config.py       # Environment variable settings
-│   ├── db.py           # SQLite queue store
+│   ├── db.py           # SQLite queue store (jobs)
+│   ├── printer_link.py # Requests to the printer's LAN API
 │   ├── main.py         # FastAPI application
 │   ├── threemf.py      # .gcode.3mf metadata + thumbnail extractor
+│   ├── users_db.py     # Users, sessions, API tokens, settings
 │   └── ui.html         # Self-contained React UI (served at GET /)
 ├── docs/
 │   ├── index.html      # GitHub Pages — Swagger UI

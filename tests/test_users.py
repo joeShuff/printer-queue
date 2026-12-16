@@ -1,6 +1,6 @@
 import pytest
 
-from app import db, main
+from app import db, printer_link, users_db
 from app.config import settings
 
 from .conftest import add_job, make_client, make_old_database
@@ -34,8 +34,7 @@ def test_setup_validates_input(client):
 def test_existing_jobs_go_to_the_admin(data_dir):
     make_old_database(data_dir / "queue.db")
     c = make_client()
-    r = c.post("/auth/setup", json={"username": "admin", "password": "adminpass1"})
-    assert r.json()["claimed_jobs"] == 2
+    assert c.post("/auth/setup", json={"username": "admin", "password": "adminpass1"}).status_code == 200
     jobs = c.get("/queue").json()["jobs"]
     assert {j["filename"] for j in jobs} == {"old1.gcode.3mf", "old2.gcode.3mf"}
     assert all(j["owner_username"] == "admin" for j in jobs)
@@ -241,14 +240,14 @@ def printer(monkeypatch):
             }}
         return {"code": 0}
 
-    monkeypatch.setattr(main, "_proxy", fake_proxy)
+    monkeypatch.setattr(printer_link, "proxy", fake_proxy)
     monkeypatch.setattr(settings, "PRINTER_IP", "10.0.0.2")
     return state
 
 
 def _printing(job, printer):
     db.set_status(job["id"], "sent")
-    db.set_setting("current_job_id", str(job["id"]))
+    users_db.set_setting("current_job_id", str(job["id"]))
     printer["file"] = job["filename"]
 
 
@@ -295,3 +294,46 @@ def test_slicer_detail_is_redacted_for_other_users(admin_client, user_client, pr
     assert r.json()["detail"]["printFileName"] == "secret.gcode.3mf"
     r = make_client().post("/gcodeList", json={"serialNumber": settings.PRINTER_SERIAL, "checkCode": code})
     assert r.json()["code"] == 1
+
+
+# -- Review follow-ups -------------------------------------------------------
+
+def test_admin_partial_reorder_never_shares_positions(admin_client):
+    me = admin_client.user["id"]
+    j1, j2, j3 = add_job(me), add_job(me), add_job(me)
+    admin_client.post("/queue/reorder", json={"order": [j3["id"]]})
+    jobs = db.list_jobs(status="queued")
+    assert [j["id"] for j in jobs] == [j3["id"], j1["id"], j2["id"]]
+    assert len({j["queue_position"] for j in jobs}) == 3
+
+
+def test_me_lists_capabilities(admin_client, user_client):
+    assert user_client.get("/auth/me").json()["can"]["send_next"] is False
+    assert admin_client.get("/auth/me").json()["can"]["manage_users"] is True
+
+
+def test_query_token_only_works_for_the_camera(admin_client):
+    token = admin_client.post("/auth/tokens", json={"name": "VLC"}).json()["token"]
+    c = make_client()
+    assert c.get(f"/queue?token={token}").status_code == 401
+    # The stream is behind login; with the token it gets past auth (503: no printer here).
+    assert c.get(f"/printer/stream?token={token}").status_code == 503
+
+
+def test_update_user_rejects_unknown_fields(admin_client):
+    with pytest.raises(ValueError):
+        users_db.update_user(admin_client.user["id"], is_superuser=True)
+
+
+def test_disabled_admin_does_not_claim_jobs(admin_client, user_client):
+    users_db.update_user(user_client.user["id"], is_admin=True)
+    users_db.update_user(admin_client.user["id"], disabled=True)
+    job = add_job(None)
+    db._conn.close(); db._conn = None
+    assert db.get_job(job["id"])["owner_id"] == user_client.user["id"]
+
+
+def test_second_setup_is_refused_atomically(client):
+    assert users_db.create_first_admin("a1", "x", "11111111") is not None
+    assert users_db.create_first_admin("a2", "x", "22222222") is None
+    assert users_db.count_users() == 1

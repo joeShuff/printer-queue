@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from . import auth, db
+from . import access, auth, users_db
 from .auth import current_user, require_admin
 
 router = APIRouter()
@@ -37,7 +37,7 @@ class UserUpdate(BaseModel):
 
 
 def signups_allowed() -> bool:
-    return db.get_setting("allow_signups", "false") == "true"
+    return users_db.get_setting("allow_signups", "false") == "true"
 
 
 def _client_ip(request: Request) -> str:
@@ -59,7 +59,11 @@ def _set_session_cookie(request: Request, response: Response, user_id: int) -> N
 
 
 def _me(user: dict[str, Any]) -> dict[str, Any]:
-    return {**auth.public_user(user), "slicer_code": user["slicer_code"]}
+    return {
+        **auth.public_user(user),
+        "slicer_code": user["slicer_code"],
+        "can": access.capabilities(user),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -70,7 +74,7 @@ def _me(user: dict[str, Any]) -> dict[str, Any]:
 async def auth_state(request: Request) -> dict[str, Any]:
     user = request.state.user
     return {
-        "needs_setup": db.count_users() == 0,
+        "needs_setup": users_db.count_users() == 0,
         "allow_signups": signups_allowed(),
         "user": _me(user) if user else None,
     }
@@ -82,16 +86,11 @@ async def setup(body: Credentials, request: Request, response: Response) -> dict
     Only works while there are no users. Every existing job (from before
     users were added) is given to this admin.
     """
-    if db.count_users() > 0:
+    user = auth.create_first_admin(body.username, body.password)
+    if user is None:
         raise HTTPException(status_code=409, detail="Setup is already done")
-    user = auth.create_user(body.username, body.password, is_admin=True)
-    if db.first_admin()["id"] != user["id"]:
-        # Lost a race with another setup request: undo and refuse.
-        db.delete_user(user["id"])
-        raise HTTPException(status_code=409, detail="Setup is already done")
-    claimed = db.claim_unowned_jobs(user["id"])
     _set_session_cookie(request, response, user["id"])
-    return {"user": _me(user), "claimed_jobs": claimed}
+    return {"user": _me(user)}
 
 
 @router.post("/auth/login", tags=["Auth"], summary="Log in")
@@ -118,7 +117,7 @@ async def logout(request: Request, response: Response) -> dict[str, Any]:
 
 @router.post("/auth/register", tags=["Auth"], summary="Create an account (when signups are allowed)")
 async def register(body: Credentials, request: Request, response: Response) -> dict[str, Any]:
-    if db.count_users() == 0:
+    if users_db.count_users() == 0:
         raise HTTPException(status_code=409, detail="Create the admin account first")
     if not signups_allowed():
         raise HTTPException(status_code=403, detail="Signups are turned off")
@@ -142,10 +141,10 @@ async def change_password(body: PasswordChange, request: Request, user: dict = D
     if not auth.verify_password(body.current_password, user["password_hash"]):
         raise HTTPException(status_code=400, detail="Current password is wrong")
     auth.validate_password(body.new_password)
-    db.update_user(user["id"], password_hash=auth.hash_password(body.new_password))
+    users_db.update_user(user["id"], password_hash=auth.hash_password(body.new_password))
     # Log out every other browser.
     token = request.cookies.get(auth.SESSION_COOKIE)
-    db.delete_user_sessions(user["id"], keep_token_hash=auth.session_hash(token) if token else None)
+    users_db.delete_user_sessions(user["id"], keep_token_hash=auth.session_hash(token) if token else None)
     return {"changed": True}
 
 
@@ -153,13 +152,13 @@ async def change_password(body: PasswordChange, request: Request, user: dict = D
 async def regenerate_slicer_code(user: dict = Depends(current_user)) -> dict[str, Any]:
     """The old code stops working, so update OrcaSlicer afterwards."""
     code = auth.new_slicer_code()
-    db.update_user(user["id"], slicer_code=code)
+    users_db.update_user(user["id"], slicer_code=code)
     return {"slicer_code": code}
 
 
 @router.get("/auth/tokens", tags=["Auth"], summary="List your API tokens")
 async def list_tokens(user: dict = Depends(current_user)) -> dict[str, Any]:
-    return {"tokens": db.list_api_tokens(user["id"])}
+    return {"tokens": users_db.list_api_tokens(user["id"])}
 
 
 @router.post("/auth/tokens", tags=["Auth"], summary="Create an API token")
@@ -178,7 +177,7 @@ async def create_token(body: TokenCreate, user: dict = Depends(current_user)) ->
 
 @router.delete("/auth/tokens/{token_id}", tags=["Auth"], summary="Revoke an API token")
 async def delete_token(token_id: int, user: dict = Depends(current_user)) -> dict[str, Any]:
-    if not db.delete_api_token(user["id"], token_id):
+    if not users_db.delete_api_token(user["id"], token_id):
         raise HTTPException(status_code=404, detail="Token not found")
     return {"deleted": True}
 
@@ -195,7 +194,7 @@ async def get_settings(_admin: dict = Depends(require_admin)) -> dict[str, Any]:
 @router.put("/admin/settings", tags=["Admin"], summary="Change server settings")
 async def put_settings(body: SettingsUpdate, _admin: dict = Depends(require_admin)) -> dict[str, Any]:
     if body.allow_signups is not None:
-        db.set_setting("allow_signups", "true" if body.allow_signups else "false")
+        users_db.set_setting("allow_signups", "true" if body.allow_signups else "false")
     return {"allow_signups": signups_allowed()}
 
 
@@ -204,18 +203,18 @@ async def list_users(_admin: dict = Depends(require_admin)) -> dict[str, Any]:
     return {
         "users": [
             {**auth.public_user(u), "queued_count": u["queued_count"]}
-            for u in db.list_users()
+            for u in users_db.list_users()
         ]
     }
 
 
 def _would_remove_last_admin(target: dict[str, Any]) -> bool:
-    return target["is_admin"] and not target["disabled"] and db.count_active_admins() <= 1
+    return target["is_admin"] and not target["disabled"] and users_db.count_active_admins() <= 1
 
 
 @router.patch("/admin/users/{user_id}", tags=["Admin"], summary="Change a user's role, status or password")
 async def update_user(user_id: int, body: UserUpdate, admin: dict = Depends(require_admin)) -> dict[str, Any]:
-    target = db.get_user(user_id)
+    target = users_db.get_user(user_id)
     if target is None:
         raise HTTPException(status_code=404, detail="User not found")
     changes: dict[str, Any] = {}
@@ -232,21 +231,21 @@ async def update_user(user_id: int, body: UserUpdate, admin: dict = Depends(requ
     if body.password is not None:
         auth.validate_password(body.password)
         changes["password_hash"] = auth.hash_password(body.password)
-    db.update_user(user_id, **changes)
+    users_db.update_user(user_id, **changes)
     if changes.get("disabled") or "password_hash" in changes:
-        db.delete_user_sessions(user_id)
-    return {"user": auth.public_user(db.get_user(user_id))}  # type: ignore[arg-type]
+        users_db.delete_user_sessions(user_id)
+    return {"user": auth.public_user(users_db.get_user(user_id))}  # type: ignore[arg-type]
 
 
 @router.delete("/admin/users/{user_id}", tags=["Admin"], summary="Delete a user")
 async def delete_user(user_id: int, admin: dict = Depends(require_admin)) -> dict[str, Any]:
     """Their queued jobs are removed; jobs already sent stay in the history."""
-    target = db.get_user(user_id)
+    target = users_db.get_user(user_id)
     if target is None:
         raise HTTPException(status_code=404, detail="User not found")
     if target["id"] == admin["id"]:
         raise HTTPException(status_code=409, detail="You can't delete your own account")
     if _would_remove_last_admin(target):
         raise HTTPException(status_code=409, detail="There must be at least one admin")
-    db.delete_user(user_id)
+    users_db.delete_user(user_id)
     return {"deleted": True}

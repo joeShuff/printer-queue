@@ -20,8 +20,9 @@ from collections import defaultdict, deque
 from typing import Any
 
 from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
 
-from . import db
+from . import users_db
 from .config import settings
 
 SESSION_COOKIE = "pq_session"
@@ -76,7 +77,7 @@ def validate_password(password: str) -> None:
 
 
 def authenticate(username: str, password: str) -> dict[str, Any] | None:
-    user = db.get_user_by_username(username or "")
+    user = users_db.get_user_by_username(username or "")
     if user is None:
         verify_password(password or "", _DUMMY_HASH)
         return None
@@ -97,12 +98,12 @@ def _sha256(token: str) -> str:
 
 def new_session(user_id: int) -> str:
     token = secrets.token_urlsafe(32)
-    db.create_session(_sha256(token), user_id, SESSION_TTL)
+    users_db.create_session(_sha256(token), user_id, SESSION_TTL)
     return token
 
 
 def end_session(token: str) -> None:
-    db.delete_session(_sha256(token))
+    users_db.delete_session(_sha256(token))
 
 
 def session_hash(token: str) -> str:
@@ -111,24 +112,30 @@ def session_hash(token: str) -> str:
 
 def new_api_token(user_id: int, name: str) -> tuple[str, dict[str, Any]]:
     token = "pq_" + secrets.token_urlsafe(32)
-    return token, db.create_api_token(user_id, name, _sha256(token))
+    return token, users_db.create_api_token(user_id, name, _sha256(token))
 
 
 def new_slicer_code() -> str:
     """An 8-digit code, like the printer's own check code, unique across users."""
     while True:
         code = f"{secrets.randbelow(10**8):08d}"
-        if code != settings.PRINTER_CHECK_CODE and db.get_user_by_slicer_code(code) is None:
+        if code != settings.PRINTER_CHECK_CODE and users_db.get_user_by_slicer_code(code) is None:
             return code
+
+
+def create_first_admin(username: str, password: str) -> dict[str, Any] | None:
+    """The first admin, claiming every existing job. None if setup was already done."""
+    validate_credentials(username, password)
+    return users_db.create_first_admin(username, hash_password(password), new_slicer_code())
 
 
 def create_user(username: str, password: str, is_admin: bool) -> dict[str, Any]:
     validate_credentials(username, password)
     for _ in range(5):
         try:
-            return db.create_user(username, hash_password(password), new_slicer_code(), is_admin)
+            return users_db.create_user(username, hash_password(password), new_slicer_code(), is_admin)
         except sqlite3.IntegrityError:
-            if db.get_user_by_username(username):
+            if users_db.get_user_by_username(username):
                 raise HTTPException(status_code=409, detail="That username is taken")
             # slicer code collided with a concurrent signup; try another
     raise HTTPException(status_code=500, detail="Could not create user")
@@ -138,17 +145,49 @@ def create_user(username: str, password: str, is_admin: bool) -> dict[str, Any]:
 # Request identity
 # ---------------------------------------------------------------------------
 
+# Paths that work without a login. The FlashForge protocol endpoints use
+# the slicer check code instead (see access.slicer_identity), and the UI page
+# itself shows the login screen.
+SLICER_PATHS = {"/product", "/detail", "/control", "/gcodeList", "/gcodeThumb", "/uploadGcode"}
+PUBLIC_PATHS = {
+    "/", "/health",
+    "/auth/state", "/auth/login", "/auth/logout", "/auth/setup", "/auth/register",
+} | SLICER_PATHS
+
+# Camera viewers like VLC can't send headers, so this path also takes an
+# API token as ?token=. Nowhere else, to keep tokens out of URLs and logs.
+QUERY_TOKEN_PATHS = {"/printer/stream"}
+
+
+def route_path(request: Request) -> str:
+    """The path as the app's routes see it, without the HA ingress prefix."""
+    root = request.scope.get("root_path") or ""
+    path = request.scope["path"]
+    return (path.removeprefix(root) or "/") if root else path
+
+
 def user_from_request(request: Request) -> dict[str, Any] | None:
-    """The logged-in user, from a Bearer token or the session cookie."""
+    """The logged-in, enabled user: from a Bearer token, ?token= where allowed, or the session cookie."""
     header = request.headers.get("authorization", "")
+    query_token = request.query_params.get("token") if route_path(request) in QUERY_TOKEN_PATHS else None
     if header.lower().startswith("bearer "):
-        user = db.get_api_token_user(_sha256(header[7:].strip()))
+        user = users_db.get_api_token_user(_sha256(header[7:].strip()))
+    elif query_token:
+        user = users_db.get_api_token_user(_sha256(query_token))
     else:
         token = request.cookies.get(SESSION_COOKIE)
-        user = db.get_session_user(_sha256(token)) if token else None
+        user = users_db.get_session_user(_sha256(token)) if token else None
     if user is None or user["disabled"]:
         return None
     return user
+
+
+async def require_login(request: Request, call_next):
+    """HTTP middleware: sets request.state.user, and 401s non-public paths without one."""
+    request.state.user = user_from_request(request)
+    if request.state.user is None and route_path(request) not in PUBLIC_PATHS:
+        return JSONResponse({"detail": "Not logged in"}, status_code=401)
+    return await call_next(request)
 
 
 def public_user(user: dict[str, Any]) -> dict[str, Any]:
@@ -157,8 +196,8 @@ def public_user(user: dict[str, Any]) -> dict[str, Any]:
         "id": user["id"],
         "username": user["username"],
         "is_admin": user["is_admin"],
-        "disabled": user.get("disabled", False),
-        "created_at": user.get("created_at"),
+        "disabled": user["disabled"],
+        "created_at": user["created_at"],
     }
 
 
