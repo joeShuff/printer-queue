@@ -98,6 +98,7 @@ TAGS = [
 from .threemf import extract_meta, extract_thumbnail
 from . import auth, db
 from .auth import current_user, require_admin
+from .filament_colours import AD5X_PALETTE, snap_to_ad5x_palette
 from .config import settings
 
 logging.basicConfig(level=logging.INFO)
@@ -858,6 +859,12 @@ async def printer_detail(_admin: dict = Depends(require_admin)) -> JSONResponse:
     return JSONResponse(result)
 
 
+@app.get("/printer/filaments/palette", tags=["Printer"], summary="Colours the AD5X can show for an IFS slot")
+async def filament_palette() -> dict[str, Any]:
+    """The 24 slot colours the printer's screen can draw. Other colours are snapped to the nearest one."""
+    return {"colors": [{"name": name, "hex": hex_colour} for name, hex_colour in AD5X_PALETTE]}
+
+
 @app.post("/printer/filaments/config", tags=["Printer"], summary="Configure IFS slot material and colour")
 async def configure_filament(
     body: FilamentConfigRequest, _admin: dict = Depends(require_admin)
@@ -871,8 +878,9 @@ async def configure_filament(
     if material not in allowed_materials:
         raise HTTPException(status_code=422, detail="Unsupported material type")
 
-    colour = body.color.strip().lstrip("#").upper()
-    if len(colour) != 6 or any(char not in "0123456789ABCDEF" for char in colour):
+    try:
+        colour = snap_to_ad5x_palette(body.color)
+    except ValueError:
         raise HTTPException(status_code=422, detail="Colour must be a six-digit hex value")
 
     raw = await _proxy("/detail", {
@@ -895,12 +903,14 @@ async def configure_filament(
         "checkCode": settings.PRINTER_CHECK_CODE,
         "payload": {
             "cmd": "msConfig_cmd",
+            # The firmware wants "#RRGGBB" with the "#", and only draws the
+            # slot colour when it exactly matches one of its palette entries.
             "args": {"slot": body.slot, "mt": material, "rgb": colour},
         },
     })
     if result.get("code") != 0:
         raise HTTPException(status_code=502, detail=result.get("message", "Printer rejected filament settings"))
-    return {"success": True, "slot": body.slot, "material_name": material, "color": f"#{colour}"}
+    return {"success": True, "slot": body.slot, "material_name": material, "color": colour}
 
 
 @app.post("/printer/filaments/action", tags=["Printer"], summary="Load, unload, or cancel an IFS operation")

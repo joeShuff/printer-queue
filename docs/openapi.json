@@ -897,6 +897,29 @@
         }
       }
     },
+    "/printer/filaments/palette": {
+      "get": {
+        "tags": [
+          "Printer"
+        ],
+        "summary": "Colours the AD5X can show for an IFS slot",
+        "description": "The 24 slot colours the printer's screen can draw. Other colours are snapped to the nearest one.",
+        "operationId": "filament_palette_printer_filaments_palette_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Filament Palette Printer Filaments Palette Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/printer/filaments/config": {
       "post": {
         "tags": [
