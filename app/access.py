@@ -43,6 +43,7 @@ def capabilities(user: dict[str, Any]) -> dict[str, bool]:
         "purge": admin,
         "printer_settings": admin,  # temperatures and IFS filament
         "manage_users": admin,
+        "clear_bed": may_clear_bed(who(user)),
     }
 
 
@@ -125,8 +126,29 @@ async def require_print_owner(user: dict[str, Any]) -> None:
 
 
 LIGHT_COMMAND = "lightControl_cmd"
+CLEAR_BED_COMMAND = ("stateCtrl_cmd", "setClearPlatform")
 
 
-async def may_send_command(w: Who, cmd: str) -> bool:
-    """Anyone can switch the light; other printer commands are for the print's owner."""
-    return cmd == LIGHT_COMMAND or await owns_print_now(w)
+def may_clear_bed(w: Who) -> bool:
+    """
+    Whether this person may tell the printer the bed is empty, so the next
+    job can start. Anyone logged in may: whoever takes the finished print
+    off is usually the one waiting to print next.
+    """
+    return True
+
+
+def is_clear_bed(cmd: str, args: Any) -> bool:
+    return (cmd, (args or {}).get("action") if isinstance(args, dict) else None) == CLEAR_BED_COMMAND
+
+
+async def may_send_command(w: Who, cmd: str, args: Any = None) -> bool:
+    """
+    Anyone can switch the light, and clearing the bed follows may_clear_bed.
+    Other printer commands are for the print's owner.
+    """
+    if cmd == LIGHT_COMMAND:
+        return True
+    if is_clear_bed(cmd, args) and may_clear_bed(w):
+        return True
+    return await owns_print_now(w)

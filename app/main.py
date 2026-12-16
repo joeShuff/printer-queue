@@ -196,7 +196,9 @@ async def control(request: Request) -> JSONResponse:
     slicer = _slicer(body)
     if not slicer:
         return JSONResponse(_AUTH_FAILED)
-    if not await access.may_send_command(slicer, (body.get("payload") or {}).get("cmd", "")):
+    if not await access.may_send_command(
+        slicer, (body.get("payload") or {}).get("cmd", ""), (body.get("payload") or {}).get("args"),
+    ):
         return JSONResponse({"code": 1, "message": "Only the print's owner or an admin can do that"})
     return JSONResponse(await printer_link.proxy("/control", _to_printer(body)))
 
@@ -672,10 +674,10 @@ async def printer_control(body: ControlRequest, user: dict = Depends(current_use
     | `lightControl_cmd` | `{"status": "open"}` | Turn light on |
     | `lightControl_cmd` | `{"status": "close"}` | Turn light off |
 
-    Anyone can switch the light. Other commands are for the current print's
-    owner and admins.
+    Anyone can switch the light, and any logged-in user can clear the bed.
+    Other commands are for the current print's owner and admins.
     """
-    if not await access.may_send_command(who(user), body.cmd):
+    if not await access.may_send_command(who(user), body.cmd, body.args):
         raise HTTPException(status_code=403, detail="Only the print's owner or an admin can do that")
     result = await printer_link.proxy("/control", {
         "serialNumber": settings.PRINTER_SERIAL,

@@ -337,3 +337,29 @@ def test_second_setup_is_refused_atomically(client):
     assert users_db.create_first_admin("a1", "x", "11111111") is not None
     assert users_db.create_first_admin("a2", "x", "22222222") is None
     assert users_db.count_users() == 1
+
+
+# -- Clearing the bed ----------------------------------------------------------
+
+CLEAR_BED = {"cmd": "stateCtrl_cmd", "args": {"action": "setClearPlatform"}}
+
+
+def test_any_user_can_clear_the_bed_after_someone_elses_print(admin_client, user_client, printer):
+    job = add_job(admin_client.user["id"], "admins-part.gcode.3mf")
+    _printing(job, printer)
+    assert user_client.get("/auth/me").json()["can"]["clear_bed"] is True
+    r = user_client.post("/printer/control", json=CLEAR_BED)
+    assert r.status_code == 200
+    assert printer["calls"][-1][1]["payload"] == {"cmd": "stateCtrl_cmd", "args": {"action": "setClearPlatform"}}
+    # Other state commands still need the print's owner.
+    other = {"cmd": "stateCtrl_cmd", "args": {"action": "somethingElse"}}
+    assert user_client.post("/printer/control", json=other).status_code == 403
+
+
+def test_slicer_code_can_clear_the_bed(admin_client, user_client, printer):
+    _printing(add_job(admin_client.user["id"]), printer)
+    code = user_client.get("/auth/me").json()["slicer_code"]
+    r = make_client().post("/control", json={
+        "serialNumber": settings.PRINTER_SERIAL, "checkCode": code, "payload": CLEAR_BED,
+    })
+    assert r.json()["code"] == 0
