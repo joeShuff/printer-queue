@@ -1319,11 +1319,11 @@ async function api(url, {method="GET", body} = {}) {
 // so the caller reloads the page afterwards to log in with the backup's accounts.
 async function importBackup(file) {
   const r = await fetch(`${API}/admin/import`, {
-    method:"POST", headers:{"Content-Type":"application/zip"}, body:file,
+    method:"POST", headers:{"Content-Type":"application/zip", "X-Backup-Size":String(file.size)}, body:file,
   });
   let data = {};
   try { data = await r.json(); } catch {}
-  if (!r.ok) throw new Error(data.detail || "Import failed");
+  if (!r.ok) throw new Error(data.detail || `Import failed (HTTP ${r.status}${r.status===413?": the file is too big for something between you and the server":""})`);
   return data;
 }
 
