@@ -107,7 +107,10 @@ function useScrollLock() {
     };
   }, []);
 }
-const API = "";
+// Base path the UI is served under. Direct access is "/", so this is "".
+// Behind Home Assistant ingress the page lives at /api/hassio_ingress/<token>/,
+// and API calls must keep that prefix or they go to Home Assistant instead.
+const API = window.location.pathname.replace(/\/+$/, "");
 
 // ── Palette ──────────────────────────────────────────────────────────────────
 function makepalette(dark) {
@@ -677,7 +680,7 @@ function PrinterPanel({
                 width:72,height:72,borderRadius:8,overflow:"hidden",
                 border:`1px solid ${C.border}`,background:C.bg,flexShrink:0,
               }}>
-                <img src={printer.thumb_url} alt="Current print"
+                <img src={`${API}${printer.thumb_url}`} alt="Current print"
                      style={{width:"100%",height:"100%",objectFit:"contain"}}
                      onError={e=>e.target.parentElement.style.display="none"}/>
               </div>
