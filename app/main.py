@@ -45,6 +45,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -97,9 +98,9 @@ TAGS = [
 
 from .threemf import extract_meta, extract_thumbnail
 from . import access, auth, db, printer_link, users_db
-from .access import owned_job, queue_scope, require_print_owner, who
+from .access import owned_job, queue_scope, who
 from .accounts import router as accounts_router
-from .auth import current_user, require_admin
+from .auth import current_user, require_admin, require_permission
 from .filament_colours import AD5X_PALETTE, snap_to_ad5x_palette
 from .config import settings
 
@@ -183,10 +184,13 @@ async def detail(request: Request) -> JSONResponse:
         return JSONResponse(_AUTH_FAILED)
     result = await printer_link.proxy("/detail", _to_printer(body))
     info = result.get("detail")
-    if isinstance(info, dict) and not access.owns_current_print(slicer, info):
-        # OrcaSlicer's device tab shows these; hide another user's print.
-        info["printFileName"] = ""
-        info["printFileThumbUrl"] = ""
+    if isinstance(info, dict):
+        # OrcaSlicer's device tab shows these; hide what this user may not see.
+        if not access.may(slicer, access.SEE_OTHER_PRINTS, info):
+            info["printFileName"] = ""
+            info["printFileThumbUrl"] = ""
+        if not access.may(slicer, access.VIEW_CAMERA, info):
+            info["cameraStreamUrl"] = ""
     return JSONResponse(result)
 
 
@@ -196,8 +200,9 @@ async def control(request: Request) -> JSONResponse:
     slicer = _slicer(body)
     if not slicer:
         return JSONResponse(_AUTH_FAILED)
-    if not await access.may_send_command(slicer, (body.get("payload") or {}).get("cmd", "")):
-        return JSONResponse({"code": 1, "message": "Only the print's owner or an admin can do that"})
+    payload = body.get("payload") or {}
+    if not await access.may_send_command(slicer, payload.get("cmd", ""), payload.get("args")):
+        return JSONResponse({"code": 1, "message": access.FORBIDDEN})
     return JSONResponse(await printer_link.proxy("/control", _to_printer(body)))
 
 
@@ -268,6 +273,12 @@ async def upload_gcode(request: Request) -> JSONResponse:
     # -- Save raw body to disk, named by job ID to avoid any collisions --
     Path(settings.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
 
+    # Checked here, with no await before add_job, so uploads sent at the same
+    # moment can't all slip under the limit.
+    if access.queue_full(uploader):
+        log.info("Upload refused: user %s is at their queue limit of %d", uploader.id, uploader.upload_limit)
+        return JSONResponse({"code": 1, "message": access.queue_full_message(uploader)})
+
     # We need the job ID before we can name the file, so insert the row first
     # with a placeholder path, then update it once we know the ID.
     job = db.add_job(
@@ -312,7 +323,7 @@ async def upload_gcode(request: Request) -> JSONResponse:
     # -- Auto-dispatch if OrcaSlicer requested printNow and printer is idle --
     # A regular user's printNow only fires if nobody else's job is waiting.
     print_now = request.headers.get("printnow", "false").lower() == "true"
-    if print_now and not uploader.is_admin and not access.is_next_in_line(job["id"]):
+    if print_now and not uploader.may(access.JUMP_QUEUE) and not access.is_next_in_line(job["id"]):
         print_now = False
         log.info("Job %d: printNow ignored — other jobs are ahead in the queue", job["id"])
     if print_now:
@@ -442,6 +453,8 @@ async def get_queue(include_deleted: bool = False, user: dict = Depends(current_
 # fan the stream out to every client via per-client asyncio queues.
 
 _stream_clients: set[asyncio.Queue] = set()
+# How often an open camera stream re-checks that its viewer may still watch.
+_CAMERA_RECHECK_SECONDS = 10
 _stream_task:    asyncio.Task | None = None
 _stream_url:     str | None = None
 _stream_content_type: str = "multipart/x-mixed-replace; boundary=boundarydonotcross"
@@ -571,22 +584,39 @@ async def camera_stream(request: Request) -> StreamingResponse:
     connected clients.
 
     Compatible with browsers (`<img src="/printer/stream">`), VLC, and
-    applications like PrinterGuard. Every logged-in user can watch it. Apps
-    that can't log in can pass an API token: `/printer/stream?token=pq_...`.
+    applications like PrinterGuard. Users can watch it during their own
+    prints, or always if an admin granted `view_camera`. Apps that can't log
+    in can pass an API token: `/printer/stream?token=pq_...`.
     """
     if not settings.PRINTER_IP:
         raise HTTPException(status_code=503, detail="Printer not configured")
+    user = current_user(request)
+    await access.require_now(user, access.VIEW_CAMERA)
 
     q: asyncio.Queue = asyncio.Queue(maxsize=60)
     _stream_clients.add(q)
     _ensure_relay_running()
 
+    async def still_allowed() -> bool:
+        # The print on the bed, or the user's permissions, may have changed.
+        fresh = users_db.get_user(user["id"])
+        try:
+            return bool(fresh and not fresh["disabled"]
+                        and await access.may_now(who(fresh), access.VIEW_CAMERA))
+        except HTTPException:
+            return False
+
     async def generate():
+        next_check = time.monotonic() + _CAMERA_RECHECK_SECONDS
         try:
             while True:
                 chunk = await asyncio.wait_for(q.get(), timeout=15)
                 if chunk is None:
                     break
+                if time.monotonic() >= next_check:
+                    if not await still_allowed():
+                        break
+                    next_check = time.monotonic() + _CAMERA_RECHECK_SECONDS
                 yield chunk
         except (asyncio.TimeoutError, asyncio.CancelledError):
             pass
@@ -615,11 +645,11 @@ async def printer_thumbnail(user: dict = Depends(current_user)) -> Response:
     is served over HTTPS (mixed content). This endpoint fetches it server-side
     and re-serves it over the same HTTPS connection as the UI.
 
-    Only the print's owner and admins can see it.
+    Only the print's owner, admins and users granted `see_other_prints` can see it.
     """
     if not settings.PRINTER_IP:
         raise HTTPException(status_code=404, detail="Printer not configured")
-    await require_print_owner(user)
+    await access.require_now(user, access.SEE_OTHER_PRINTS)
     url = f"http://{settings.PRINTER_IP}:8898/getThum"
     timeout = aiohttp.ClientTimeout(total=10)
     try:
@@ -672,11 +702,12 @@ async def printer_control(body: ControlRequest, user: dict = Depends(current_use
     | `lightControl_cmd` | `{"status": "open"}` | Turn light on |
     | `lightControl_cmd` | `{"status": "close"}` | Turn light off |
 
-    Anyone can switch the light. Other commands are for the current print's
-    owner and admins.
+    These are for the current print's owner and admins, and for users an
+    admin has granted `light`, `clear_bed` (confirm bed is empty) or
+    `control_prints` (pause, resume, cancel).
     """
-    if not await access.may_send_command(who(user), body.cmd):
-        raise HTTPException(status_code=403, detail="Only the print's owner or an admin can do that")
+    if not await access.may_send_command(who(user), body.cmd, body.args):
+        raise HTTPException(status_code=403, detail=access.FORBIDDEN)
     result = await printer_link.proxy("/control", {
         "serialNumber": settings.PRINTER_SERIAL,
         "checkCode":    settings.PRINTER_CHECK_CODE,
@@ -690,7 +721,7 @@ async def printer_control(body: ControlRequest, user: dict = Depends(current_use
 
 @app.post("/printer/temperature", tags=["Printer"], summary="Set bed and nozzle target temperatures")
 async def set_printer_temperature(
-    body: TemperatureControlRequest, _admin: dict = Depends(require_admin)
+    body: TemperatureControlRequest, _user: dict = Depends(require_permission(access.SET_TEMPERATURE))
 ) -> dict[str, Any]:
     """
     Set either heater independently while the printer is idle.
@@ -748,7 +779,7 @@ async def filament_palette() -> dict[str, Any]:
 
 @app.post("/printer/filaments/config", tags=["Printer"], summary="Configure IFS slot material and colour")
 async def configure_filament(
-    body: FilamentConfigRequest, _admin: dict = Depends(require_admin)
+    body: FilamentConfigRequest, _user: dict = Depends(require_permission(access.CHANGE_FILAMENT))
 ) -> dict[str, Any]:
     """Set the material and RGB metadata for one of the four AD5X IFS slots."""
     if body.slot not in range(1, 5):
@@ -796,7 +827,7 @@ async def configure_filament(
 
 @app.post("/printer/filaments/action", tags=["Printer"], summary="Load, unload, or cancel an IFS operation")
 async def filament_action(
-    body: FilamentActionRequest, _admin: dict = Depends(require_admin)
+    body: FilamentActionRequest, _user: dict = Depends(require_permission(access.CHANGE_FILAMENT))
 ) -> dict[str, Any]:
     """Run an AD5X IFS load/unload operation. The printer performs heating and feed sequencing."""
     action = body.action.strip().lower()
@@ -850,9 +881,11 @@ async def filament_action(
 async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
     """
     `next_job` is the job that prints next, shown only to its owner and
-    admins. If the current print belongs to someone else, its name and
-    thumbnail are hidden (`is_own_print: false`); the camera and progress
-    stay visible.
+    admins. If this user may not see the current print, its name and
+    thumbnail are hidden (`print_hidden: true`); progress stays visible.
+    `has_camera`, `can_light`, `can_control_print` and `can_clear_bed` say
+    what they may do with it. `can` repeats /auth/me's, so permission
+    changes reach an open page without a reload.
     """
     scope = queue_scope(user)
     next_job = db.next_queued_job()
@@ -903,13 +936,19 @@ async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
                 "slot_infos":         detail.get("matlStationInfo", {}).get("slotInfos", []),
             }
             current = access.current_print_job(detail)
-            own = access.owns_current_print(who(user), detail)
+            w = who(user)
+            own = access.owns_current_print(w, detail)
+            rights = access.print_rights(w, detail)
             printer_state["is_own_print"] = own
-            printer_state["can_control_print"] = own
+            printer_state["can_control_print"] = rights[access.CONTROL_PRINTS]
+            printer_state["can_clear_bed"] = rights[access.CLEAR_BED]
+            printer_state["can_light"] = rights[access.LIGHT]
+            printer_state["has_camera"] = printer_state["has_camera"] and rights[access.VIEW_CAMERA]
             printer_state["current_job_id"] = current["id"] if current and own else None
-            if user["is_admin"] and current:
+            if current and w.may(access.SEE_OTHER_PRINTS):
                 printer_state["owner"] = current.get("owner_username")
-            if not own and printer_state["file"]:
+            printer_state["print_hidden"] = bool(printer_state["file"]) and not rights[access.SEE_OTHER_PRINTS]
+            if printer_state["print_hidden"]:
                 printer_state["file"] = "Another user's print"
                 printer_state["thumb_url"] = ""
         except HTTPException:
@@ -919,6 +958,7 @@ async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
         "printer":      printer_state,
         "next_job":     next_job,
         "queued_count": queued_count,
+        "can":          access.capabilities(user),
     }
 
 
@@ -996,7 +1036,9 @@ async def update_mappings(
 @app.post("/queue/{job_id}/requeue", tags=["Queue"], summary="Move a job back to queued")
 async def requeue_job(job_id: int, user: dict = Depends(current_user)) -> dict[str, Any]:
     """Move any job back to queued status so it will be picked up by Send Next."""
-    owned_job(job_id, user)
+    job = owned_job(job_id, user)
+    if job["status"] != "queued" and access.queue_full(who(user)):
+        raise HTTPException(status_code=409, detail=access.queue_full_message(who(user)))
     db.requeue_job(job_id)
     return {"requeued": True, "job": db.get_job(job_id)}
 
@@ -1008,13 +1050,13 @@ async def send_specific_job(job_id: int, user: dict = Depends(current_user)) -> 
 
     Admins can send any job, regardless of queue position or printer state.
     A regular user can send their own job only when the printer is idle and
-    no one else's job is ahead of it.
+    no one else's job is ahead of it (unless granted `jump_queue`).
     """
     job = owned_job(job_id, user)
     if job["status"] == "deleted":
         raise HTTPException(status_code=400, detail="Cannot send a deleted job")
     if not user["is_admin"]:
-        if not access.is_next_in_line(job_id):
+        if not access.has(user, access.JUMP_QUEUE) and not access.is_next_in_line(job_id):
             raise HTTPException(status_code=409, detail="Another job is ahead of this one in the queue")
         if not await _printer_is_idle():
             raise HTTPException(status_code=409, detail="The printer is busy")

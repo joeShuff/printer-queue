@@ -139,9 +139,10 @@ Everyone gets their own queue. Users only see their own prints; the admin sees e
 
 - **Signups** are off by default. The admin turns on **Allow signups** in the admin page (the people icon in the header) while someone creates an account, then turns it off again. The admin can also make other admins, reset passwords, disable or delete users.
 - **One printer, one order.** Jobs print in one shared order. A user can drag their own jobs around, but only within the places they already hold, so nobody can jump ahead of someone else. The admin can reorder everything and is the only one who can press **Send Next**. A user can **Send Now** only when the printer is idle and their job is next.
-- **Privacy.** While someone else's job is printing, other users see "Another user's print" with no name or thumbnail. Progress, temperatures and the camera stay visible to everyone. Prints started from the printer's own screen count as someone else's.
-- **Printer controls.** Anyone can switch the light. Pause, resume, cancel and clear platform are for the print's owner and admins. Temperature and filament controls are admin only.
-- **Home Assistant and scripts** use an API token, created from your account (click your name in the header). Send it as `Authorization: Bearer <token>`. A token acts as its owner, so use an admin's token for `/queue/next`. Viewers that can't send headers can watch the camera at `/printer/stream?token=<token>`.
+- **Your own print.** While your job is on the printer you can see it, watch the camera, switch the light, pause, resume or cancel it, and clear the platform when it's done. Everyone else sees "Another user's print" with no name, thumbnail or camera; progress and temperatures stay visible. Prints started from the printer's own screen count as someone else's.
+- **Permissions.** Admins can do everything. From the admin page, **Permissions** on a user grants any of: clear the bed, pause/resume/cancel, see the print, watch the camera, or switch the light for *anyone's* print; set temperatures; change IFS filament; and send their own jobs ahead of other people's. The same panel sets the most jobs they can have queued at once (empty means unlimited).
+- **History.** Everyone always sees their own sent and removed jobs.
+- **Home Assistant and scripts** use an API token, created from your account (click your name in the header). Send it as `Authorization: Bearer <token>`. A token acts as its owner, so use an admin's token for `/queue/next`. Viewers that can't send headers can watch the camera at `/printer/stream?token=<token>`; with a regular user's token that only works during their own prints unless they've been granted the camera.
 
 ---
 

@@ -7,7 +7,11 @@ call instead of re-deriving the rules.
 - The print on the bed belongs to whoever owns the job we last dispatched,
   if its filename still matches. Anyone else (and everyone, for a print
   started on the printer itself) is not its owner: they can't see its name
-  or thumbnail, or pause/cancel it. Admins own every print.
+  or thumbnail, watch the camera, switch the light, or pause/cancel it.
+  Admins own every print.
+- Admins can grant a regular user extra printer powers (PERMISSIONS). Admins
+  have all of them. Five of them (ON_YOUR_OWN_PRINT) are things everyone may
+  already do with their own print; granting one extends it to anyone's.
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +23,44 @@ from . import db, printer_link, users_db
 from .config import settings
 
 
+# -- Grantable permissions ----------------------------------------------------
+
+CLEAR_BED = "clear_bed"
+CONTROL_PRINTS = "control_prints"
+SET_TEMPERATURE = "set_temperature"
+CHANGE_FILAMENT = "change_filament"
+JUMP_QUEUE = "jump_queue"
+SEE_OTHER_PRINTS = "see_other_prints"
+VIEW_CAMERA = "view_camera"
+LIGHT = "light"
+
+# What an admin can grant a regular user, in the order the admin UI lists them.
+PERMISSIONS: dict[str, str] = {
+    CLEAR_BED:       "Mark the bed as cleared after anyone's print",
+    CONTROL_PRINTS:  "Pause, resume or cancel anyone's print",
+    SEE_OTHER_PRINTS: "See the name, picture and owner of anyone's print",
+    VIEW_CAMERA:     "Watch the camera during anyone's print",
+    LIGHT:           "Switch the light during anyone's print",
+    SET_TEMPERATURE: "Set bed and nozzle temperatures",
+    CHANGE_FILAMENT: "Change IFS filament (set slots, load and unload)",
+    JUMP_QUEUE:      "Send their own jobs ahead of other people's",
+}
+
+
+# What the owner of the print on the bed may do with it without being granted
+# anything. Granting one of these extends it to every print.
+ON_YOUR_OWN_PRINT = frozenset({CLEAR_BED, CONTROL_PRINTS, SEE_OTHER_PRINTS, VIEW_CAMERA, LIGHT})
+
+
+def clean_permissions(perms: Any) -> list[str]:
+    """Known permission names only, in PERMISSIONS order. Raises 422 on an unknown one."""
+    perms = set(perms or [])
+    unknown = perms - PERMISSIONS.keys()
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown permission: {', '.join(sorted(unknown))}")
+    return [p for p in PERMISSIONS if p in perms]
+
+
 @dataclass(frozen=True)
 class Who:
     """Someone acting on the queue: a logged-in user or a slicer code.
@@ -28,10 +70,30 @@ class Who:
     """
     id: int | None
     is_admin: bool
+    permissions: frozenset[str] = frozenset()
+    upload_limit: int = -1  # most queued jobs at once; -1 is unlimited
+
+    def may(self, permission: str) -> bool:
+        """Granted this permission everywhere (admins have them all)."""
+        return self.is_admin or permission in self.permissions
 
 
 def who(user: dict[str, Any]) -> Who:
-    return Who(user["id"], user["is_admin"])
+    return Who(user["id"], user["is_admin"], frozenset(user.get("permissions") or ()),
+               user.get("upload_limit", -1))
+
+
+def has(user: dict[str, Any], permission: str) -> bool:
+    """True if this user is an admin or was granted the permission."""
+    return who(user).may(permission)
+
+
+FORBIDDEN = "You don't have permission to do that"
+
+
+def require(user: dict[str, Any], permission: str) -> None:
+    if not has(user, permission):
+        raise HTTPException(status_code=403, detail=FORBIDDEN)
 
 
 def capabilities(user: dict[str, Any]) -> dict[str, bool]:
@@ -41,8 +103,8 @@ def capabilities(user: dict[str, Any]) -> dict[str, bool]:
         "see_all_jobs": admin,
         "send_next": admin,
         "purge": admin,
-        "printer_settings": admin,  # temperatures and IFS filament
         "manage_users": admin,
+        **{p: has(user, p) for p in PERMISSIONS},
     }
 
 
@@ -59,6 +121,17 @@ def owned_job(job_id: int, user: dict[str, Any]) -> dict[str, Any]:
     if not job or (not user["is_admin"] and job.get("owner_id") != user["id"]):
         raise HTTPException(status_code=404, detail="Job not found")
     return job
+
+
+def queue_full(w: Who) -> bool:
+    """True if this user already has as many queued jobs as an admin allows them."""
+    if w.is_admin or w.id is None or w.upload_limit < 0:
+        return False
+    return len(db.list_jobs(status="queued", owner_id=w.id)) >= w.upload_limit
+
+
+def queue_full_message(w: Who) -> str:
+    return f"Queue limit reached: you can have {w.upload_limit} jobs waiting at once"
 
 
 def is_next_in_line(job_id: int) -> bool:
@@ -119,14 +192,54 @@ async def owns_print_now(w: Who) -> bool:
     return w.is_admin or owns_current_print(w, await printer_link.detail())
 
 
-async def require_print_owner(user: dict[str, Any]) -> None:
-    if not await owns_print_now(who(user)):
-        raise HTTPException(status_code=403, detail="Only the print's owner or an admin can do that")
+def may(w: Who, permission: str, detail: dict) -> bool:
+    """
+    The one rule for the printer: granted the permission, or (for the
+    ON_YOUR_OWN_PRINT ones) the owner of the print on the bed.
+    """
+    return w.may(permission) or (permission in ON_YOUR_OWN_PRINT and owns_current_print(w, detail))
 
 
-LIGHT_COMMAND = "lightControl_cmd"
+async def may_now(w: Who, permission: str) -> bool:
+    """may() against the printer's live state, fetched only when it matters."""
+    if w.may(permission):
+        return True
+    return permission in ON_YOUR_OWN_PRINT and owns_current_print(w, await printer_link.detail())
 
 
-async def may_send_command(w: Who, cmd: str) -> bool:
-    """Anyone can switch the light; other printer commands are for the print's owner."""
-    return cmd == LIGHT_COMMAND or await owns_print_now(w)
+async def require_now(user: dict[str, Any], permission: str) -> None:
+    if not await may_now(who(user), permission):
+        raise HTTPException(status_code=403, detail=FORBIDDEN)
+
+
+def print_rights(w: Who, detail: dict) -> dict[str, bool]:
+    """may() for each ON_YOUR_OWN_PRINT permission, for /queue/status."""
+    return {p: may(w, p, detail) for p in ON_YOUR_OWN_PRINT}
+
+
+# -- Raw printer commands -----------------------------------------------------
+
+# The permission each raw /control command needs. A command not listed here
+# needs the print's ownership (or admin), as before permissions existed.
+_COMMAND_PERMISSIONS: dict[str, str] = {
+    "lightControl_cmd":   LIGHT,
+    "jobCtl_cmd":         CONTROL_PRINTS,
+    "temperatureCtl_cmd": SET_TEMPERATURE,
+    "msConfig_cmd":       CHANGE_FILAMENT,
+    "ms_cmd":             CHANGE_FILAMENT,
+}
+
+
+def command_permission(cmd: str, args: Any) -> str | None:
+    """The permission a raw command needs, or None for 'the print's owner'."""
+    if cmd == "stateCtrl_cmd" and isinstance(args, dict) and args.get("action") == "setClearPlatform":
+        return CLEAR_BED
+    return _COMMAND_PERMISSIONS.get(cmd)
+
+
+async def may_send_command(w: Who, cmd: str, args: Any = None) -> bool:
+    """Whether this user may send a raw command to the printer (see _COMMAND_PERMISSIONS)."""
+    permission = command_permission(cmd, args)
+    if permission is None:
+        return await owns_print_now(w)
+    return await may_now(w, permission)

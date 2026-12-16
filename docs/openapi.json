@@ -454,12 +454,35 @@
         }
       }
     },
+    "/admin/permissions": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Permissions an admin can grant a user",
+        "description": "Admins have all of these. Grant them to a user with PATCH /admin/users/{id}.",
+        "operationId": "list_permissions_admin_permissions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response List Permissions Admin Permissions Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/users/{user_id}": {
       "patch": {
         "tags": [
           "Admin"
         ],
-        "summary": "Change a user's role, status or password",
+        "summary": "Change a user's role, status, permissions or password",
         "operationId": "update_user_admin_users__user_id__patch",
         "parameters": [
           {
@@ -737,7 +760,7 @@
           "Printer"
         ],
         "summary": "MJPEG camera stream (multi-client relay)",
-        "description": "Relay the printer's MJPEG camera stream to multiple clients simultaneously.\nThe camera only accepts one connection \u2014 this endpoint fans it out to all\nconnected clients.\n\nCompatible with browsers (`<img src=\"/printer/stream\">`), VLC, and\napplications like PrinterGuard. Every logged-in user can watch it. Apps\nthat can't log in can pass an API token: `/printer/stream?token=pq_...`.",
+        "description": "Relay the printer's MJPEG camera stream to multiple clients simultaneously.\nThe camera only accepts one connection — this endpoint fans it out to all\nconnected clients.\n\nCompatible with browsers (`<img src=\"/printer/stream\">`), VLC, and\napplications like PrinterGuard. Users can watch it during their own\nprints, or always if an admin granted `view_camera`. Apps that can't log\nin can pass an API token: `/printer/stream?token=pq_...`.",
         "operationId": "camera_stream_printer_stream_get",
         "responses": {
           "200": {
@@ -757,7 +780,7 @@
           "Printer"
         ],
         "summary": "Current print thumbnail (HTTPS-safe proxy)",
-        "description": "Proxy the current print thumbnail from the printer.\nThe printer serves it over plain HTTP which browsers block when the UI\nis served over HTTPS (mixed content). This endpoint fetches it server-side\nand re-serves it over the same HTTPS connection as the UI.\n\nOnly the print's owner and admins can see it.",
+        "description": "Proxy the current print thumbnail from the printer.\nThe printer serves it over plain HTTP which browsers block when the UI\nis served over HTTPS (mixed content). This endpoint fetches it server-side\nand re-serves it over the same HTTPS connection as the UI.\n\nOnly the print's owner, admins and users granted `see_other_prints` can see it.",
         "operationId": "printer_thumbnail_printer_thumbnail_get",
         "responses": {
           "200": {
@@ -800,7 +823,7 @@
           "Printer"
         ],
         "summary": "Send a control command to the printer",
-        "description": "Send a control command to the printer.\n\nCommon commands:\n\n| cmd | args | Description |\n|-----|------|-------------|\n| `jobCtl_cmd` | `{\"action\": \"pause\"}` | Pause current print |\n| `jobCtl_cmd` | `{\"action\": \"continue\"}` | Resume paused print |\n| `jobCtl_cmd` | `{\"action\": \"cancel\"}` | Cancel current print |\n| `stateCtrl_cmd` | `{\"action\": \"setClearPlatform\"}` | Confirm bed is empty |\n| `lightControl_cmd` | `{\"status\": \"open\"}` | Turn light on |\n| `lightControl_cmd` | `{\"status\": \"close\"}` | Turn light off |\n\nAnyone can switch the light. Other commands are for the current print's\nowner and admins.",
+        "description": "Send a control command to the printer.\n\nCommon commands:\n\n| cmd | args | Description |\n|-----|------|-------------|\n| `jobCtl_cmd` | `{\"action\": \"pause\"}` | Pause current print |\n| `jobCtl_cmd` | `{\"action\": \"continue\"}` | Resume paused print |\n| `jobCtl_cmd` | `{\"action\": \"cancel\"}` | Cancel current print |\n| `stateCtrl_cmd` | `{\"action\": \"setClearPlatform\"}` | Confirm bed is empty |\n| `lightControl_cmd` | `{\"status\": \"open\"}` | Turn light on |\n| `lightControl_cmd` | `{\"status\": \"close\"}` | Turn light off |\n\nThese are for the current print's owner and admins, and for users an\nadmin has granted `light`, `clear_bed` (confirm bed is empty) or\n`control_prints` (pause, resume, cancel).",
         "operationId": "printer_control_printer_control_post",
         "requestBody": {
           "content": {
@@ -1012,7 +1035,7 @@
           "Queue"
         ],
         "summary": "Live printer state and next queued job",
-        "description": "`next_job` is the job that prints next, shown only to its owner and\nadmins. If the current print belongs to someone else, its name and\nthumbnail are hidden (`is_own_print: false`); the camera and progress\nstay visible.",
+        "description": "`next_job` is the job that prints next, shown only to its owner and\nadmins. If this user may not see the current print, its name and\nthumbnail are hidden (`print_hidden: true`); progress stays visible.\n`has_camera`, `can_light`, `can_control_print` and `can_clear_bed` say\nwhat they may do with it. `can` repeats /auth/me's, so permission\nchanges reach an open page without a reload.",
         "operationId": "queue_status_queue_status_get",
         "responses": {
           "200": {
@@ -1035,7 +1058,7 @@
           "Queue"
         ],
         "summary": "Reorder queued jobs",
-        "description": "Supply a list of job IDs in the desired order \u2014 first ID will print next.\nOnly queued jobs are repositioned; other statuses are ignored.\n\nA regular user only reorders their own jobs, within the places in the\nqueue they already hold. Admins reorder the whole queue.",
+        "description": "Supply a list of job IDs in the desired order — first ID will print next.\nOnly queued jobs are repositioned; other statuses are ignored.\n\nA regular user only reorders their own jobs, within the places in the\nqueue they already hold. Admins reorder the whole queue.",
         "operationId": "reorder_queue_queue_reorder_post",
         "requestBody": {
           "content": {
@@ -1101,7 +1124,7 @@
           "Queue"
         ],
         "summary": "Update material mappings for a queued job",
-        "description": "Update the IFS slot assignments for a queued job before it's sent.\n\nmaterialMappings is stored as a base64 header in raw_headers \u2014 we update\nthat so the correct mappings are used when the job is dispatched.",
+        "description": "Update the IFS slot assignments for a queued job before it's sent.\n\nmaterialMappings is stored as a base64 header in raw_headers — we update\nthat so the correct mappings are used when the job is dispatched.",
         "operationId": "update_mappings_queue__job_id__mappings_post",
         "parameters": [
           {
@@ -1199,7 +1222,7 @@
           "Queue"
         ],
         "summary": "Immediately dispatch a specific job",
-        "description": "Immediately dispatch a specific job to the printer.\n\nAdmins can send any job, regardless of queue position or printer state.\nA regular user can send their own job only when the printer is idle and\nno one else's job is ahead of it.",
+        "description": "Immediately dispatch a specific job to the printer.\n\nAdmins can send any job, regardless of queue position or printer state.\nA regular user can send their own job only when the printer is idle and\nno one else's job is ahead of it (unless granted `jump_queue`).",
         "operationId": "send_specific_job_queue__job_id__send_post",
         "parameters": [
           {
@@ -1663,6 +1686,39 @@
               }
             ],
             "title": "Password"
+          },
+          "permissions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permissions",
+            "description": "Replaces the user's granted permissions (see /admin/permissions)",
+            "example": [
+              "clear_bed",
+              "change_filament"
+            ]
+          },
+          "upload_limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Limit",
+            "description": "Most jobs they can have queued at once; -1 is unlimited. Admins have no limit.",
+            "example": 3
           }
         },
         "type": "object",
@@ -1701,18 +1757,6 @@
         ],
         "title": "ValidationError"
       }
-    },
-    "securitySchemes": {
-      "bearerAuth": {
-        "type": "http",
-        "scheme": "bearer",
-        "description": "API token from your account in the queue UI"
-      },
-      "cookieAuth": {
-        "type": "apiKey",
-        "in": "cookie",
-        "name": "pq_session"
-      }
     }
   },
   "tags": [
@@ -1726,7 +1770,7 @@
     },
     {
       "name": "Proxy",
-      "description": "FlashForge protocol endpoints proxied to the real printer \u2014 used by OrcaSlicer, not intended for direct use"
+      "description": "FlashForge protocol endpoints proxied to the real printer — used by OrcaSlicer, not intended for direct use"
     },
     {
       "name": "Utility",
@@ -1739,14 +1783,6 @@
     {
       "name": "Admin",
       "description": "Users and server settings (admin only)"
-    }
-  ],
-  "security": [
-    {
-      "bearerAuth": []
-    },
-    {
-      "cookieAuth": []
     }
   ]
 }

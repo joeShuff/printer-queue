@@ -259,10 +259,11 @@ def test_other_users_print_is_redacted(admin_client, user_client, printer):
     assert bob["file"] == "Another user's print"
     assert bob["thumb_url"] == ""
     assert bob["is_own_print"] is False
-    assert bob["has_camera"] is True
+    assert bob["has_camera"] is False
+    assert bob["can_light"] is False
     assert user_client.get("/printer/thumbnail").status_code == 403
     assert user_client.post("/printer/control", json={"cmd": "jobCtl_cmd", "args": {"action": "cancel"}}).status_code == 403
-    assert user_client.post("/printer/control", json={"cmd": "lightControl_cmd", "args": {"status": "open"}}).status_code == 200
+    assert user_client.post("/printer/control", json={"cmd": "lightControl_cmd", "args": {"status": "open"}}).status_code == 403
 
     admin = admin_client.get("/queue/status").json()["printer"]
     assert admin["file"] == "secret-gift.gcode.3mf"
@@ -274,6 +275,8 @@ def test_own_print_is_visible(user_client, printer):
     _printing(job, printer)
     p = user_client.get("/queue/status").json()["printer"]
     assert p["file"] == "mine.gcode.3mf" and p["is_own_print"] is True
+    assert p["has_camera"] is True and p["can_light"] is True
+    assert user_client.post("/printer/control", json={"cmd": "lightControl_cmd", "args": {"status": "open"}}).status_code == 200
     assert user_client.post("/printer/control", json={"cmd": "jobCtl_cmd", "args": {"action": "pause"}}).status_code == 200
 
 
