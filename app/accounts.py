@@ -34,6 +34,8 @@ class UserUpdate(BaseModel):
     is_admin: bool | None = None
     disabled: bool | None = None
     password: str | None = None
+    permissions: list[str] | None = Field(None, example=["clear_bed", "change_filament"],
+                                          description="Replaces the user's granted permissions (see /admin/permissions)")
 
 
 def signups_allowed() -> bool:
@@ -212,7 +214,13 @@ def _would_remove_last_admin(target: dict[str, Any]) -> bool:
     return target["is_admin"] and not target["disabled"] and users_db.count_active_admins() <= 1
 
 
-@router.patch("/admin/users/{user_id}", tags=["Admin"], summary="Change a user's role, status or password")
+@router.get("/admin/permissions", tags=["Admin"], summary="Permissions an admin can grant a user")
+async def list_permissions(_admin: dict = Depends(require_admin)) -> dict[str, Any]:
+    """Admins have all of these. Grant them to a user with PATCH /admin/users/{id}."""
+    return {"permissions": [{"name": k, "description": v} for k, v in access.PERMISSIONS.items()]}
+
+
+@router.patch("/admin/users/{user_id}", tags=["Admin"], summary="Change a user's role, status, permissions or password")
 async def update_user(user_id: int, body: UserUpdate, admin: dict = Depends(require_admin)) -> dict[str, Any]:
     target = users_db.get_user(user_id)
     if target is None:
@@ -228,6 +236,8 @@ async def update_user(user_id: int, body: UserUpdate, admin: dict = Depends(requ
         if body.disabled and _would_remove_last_admin(target):
             raise HTTPException(status_code=409, detail="There must be at least one admin")
         changes["disabled"] = body.disabled
+    if body.permissions is not None:
+        changes["permissions"] = access.clean_permissions(body.permissions)
     if body.password is not None:
         auth.validate_password(body.password)
         changes["password_hash"] = auth.hash_password(body.password)

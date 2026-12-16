@@ -23,6 +23,7 @@ def migrate(conn: sqlite3.Connection) -> None:
             is_admin      INTEGER NOT NULL DEFAULT 0,
             slicer_code   TEXT    NOT NULL UNIQUE,
             disabled      INTEGER NOT NULL DEFAULT 0,
+            permissions   TEXT    NOT NULL DEFAULT '',
             created_at    REAL    NOT NULL
         );
         CREATE TABLE IF NOT EXISTS sessions (
@@ -45,6 +46,13 @@ def migrate(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+    if "permissions" not in user_cols:
+        try:
+            # Comma-separated names from access.PERMISSIONS, granted by an admin.
+            conn.execute("ALTER TABLE users ADD COLUMN permissions TEXT NOT NULL DEFAULT ''")
+        except sqlite3.OperationalError:
+            pass  # the other add-on process got there first
     cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
     if "owner_id" not in cols:
         try:
@@ -67,6 +75,7 @@ def _user_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     d = dict(row)
     d["is_admin"] = bool(d.get("is_admin"))
     d["disabled"] = bool(d.get("disabled"))
+    d["permissions"] = [p for p in (d.get("permissions") or "").split(",") if p]
     return d
 
 
@@ -154,8 +163,8 @@ def count_active_admins() -> int:
 
 
 def update_user(user_id: int, **fields: Any) -> None:
-    """Update any of: password_hash, is_admin, disabled, slicer_code."""
-    unknown = set(fields) - {"password_hash", "is_admin", "disabled", "slicer_code"}
+    """Update any of: password_hash, is_admin, disabled, slicer_code, permissions (a list)."""
+    unknown = set(fields) - {"password_hash", "is_admin", "disabled", "slicer_code", "permissions"}
     if unknown:
         raise ValueError(f"update_user: unknown fields {sorted(unknown)}")
     sets = dict(fields)
@@ -164,6 +173,8 @@ def update_user(user_id: int, **fields: Any) -> None:
     for k in ("is_admin", "disabled"):
         if k in sets:
             sets[k] = 1 if sets[k] else 0
+    if "permissions" in sets:
+        sets["permissions"] = ",".join(sets["permissions"])
     with _lock:
         conn = get_conn()
         conn.execute(

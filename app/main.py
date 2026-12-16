@@ -99,7 +99,7 @@ from .threemf import extract_meta, extract_thumbnail
 from . import access, auth, db, printer_link, users_db
 from .access import owned_job, queue_scope, require_print_owner, who
 from .accounts import router as accounts_router
-from .auth import current_user, require_admin
+from .auth import current_user, require_admin, require_permission
 from .filament_colours import AD5X_PALETTE, snap_to_ad5x_palette
 from .config import settings
 
@@ -196,8 +196,9 @@ async def control(request: Request) -> JSONResponse:
     slicer = _slicer(body)
     if not slicer:
         return JSONResponse(_AUTH_FAILED)
-    if not await access.may_send_command(slicer, (body.get("payload") or {}).get("cmd", "")):
-        return JSONResponse({"code": 1, "message": "Only the print's owner or an admin can do that"})
+    payload = body.get("payload") or {}
+    if not await access.may_send_command(slicer, payload.get("cmd", ""), payload.get("args")):
+        return JSONResponse({"code": 1, "message": "You don't have permission to do that"})
     return JSONResponse(await printer_link.proxy("/control", _to_printer(body)))
 
 
@@ -312,7 +313,7 @@ async def upload_gcode(request: Request) -> JSONResponse:
     # -- Auto-dispatch if OrcaSlicer requested printNow and printer is idle --
     # A regular user's printNow only fires if nobody else's job is waiting.
     print_now = request.headers.get("printnow", "false").lower() == "true"
-    if print_now and not uploader.is_admin and not access.is_next_in_line(job["id"]):
+    if print_now and not uploader.may(access.JUMP_QUEUE) and not access.is_next_in_line(job["id"]):
         print_now = False
         log.info("Job %d: printNow ignored — other jobs are ahead in the queue", job["id"])
     if print_now:
@@ -673,10 +674,11 @@ async def printer_control(body: ControlRequest, user: dict = Depends(current_use
     | `lightControl_cmd` | `{"status": "close"}` | Turn light off |
 
     Anyone can switch the light. Other commands are for the current print's
-    owner and admins.
+    owner and admins, and for users an admin has granted `clear_bed`
+    (confirm bed is empty) or `control_prints` (pause, resume, cancel).
     """
-    if not await access.may_send_command(who(user), body.cmd):
-        raise HTTPException(status_code=403, detail="Only the print's owner or an admin can do that")
+    if not await access.may_send_command(who(user), body.cmd, body.args):
+        raise HTTPException(status_code=403, detail="You don't have permission to do that")
     result = await printer_link.proxy("/control", {
         "serialNumber": settings.PRINTER_SERIAL,
         "checkCode":    settings.PRINTER_CHECK_CODE,
@@ -690,7 +692,7 @@ async def printer_control(body: ControlRequest, user: dict = Depends(current_use
 
 @app.post("/printer/temperature", tags=["Printer"], summary="Set bed and nozzle target temperatures")
 async def set_printer_temperature(
-    body: TemperatureControlRequest, _admin: dict = Depends(require_admin)
+    body: TemperatureControlRequest, _user: dict = Depends(require_permission(access.SET_TEMPERATURE))
 ) -> dict[str, Any]:
     """
     Set either heater independently while the printer is idle.
@@ -748,7 +750,7 @@ async def filament_palette() -> dict[str, Any]:
 
 @app.post("/printer/filaments/config", tags=["Printer"], summary="Configure IFS slot material and colour")
 async def configure_filament(
-    body: FilamentConfigRequest, _admin: dict = Depends(require_admin)
+    body: FilamentConfigRequest, _user: dict = Depends(require_permission(access.CHANGE_FILAMENT))
 ) -> dict[str, Any]:
     """Set the material and RGB metadata for one of the four AD5X IFS slots."""
     if body.slot not in range(1, 5):
@@ -796,7 +798,7 @@ async def configure_filament(
 
 @app.post("/printer/filaments/action", tags=["Printer"], summary="Load, unload, or cancel an IFS operation")
 async def filament_action(
-    body: FilamentActionRequest, _admin: dict = Depends(require_admin)
+    body: FilamentActionRequest, _user: dict = Depends(require_permission(access.CHANGE_FILAMENT))
 ) -> dict[str, Any]:
     """Run an AD5X IFS load/unload operation. The printer performs heating and feed sequencing."""
     action = body.action.strip().lower()
@@ -905,7 +907,8 @@ async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
             current = access.current_print_job(detail)
             own = access.owns_current_print(who(user), detail)
             printer_state["is_own_print"] = own
-            printer_state["can_control_print"] = own
+            printer_state["can_control_print"] = access.may_control_print(who(user), detail)
+            printer_state["can_clear_bed"] = own or who(user).may(access.CLEAR_BED)
             printer_state["current_job_id"] = current["id"] if current and own else None
             if user["is_admin"] and current:
                 printer_state["owner"] = current.get("owner_username")
@@ -1008,13 +1011,13 @@ async def send_specific_job(job_id: int, user: dict = Depends(current_user)) -> 
 
     Admins can send any job, regardless of queue position or printer state.
     A regular user can send their own job only when the printer is idle and
-    no one else's job is ahead of it.
+    no one else's job is ahead of it (unless granted `jump_queue`).
     """
     job = owned_job(job_id, user)
     if job["status"] == "deleted":
         raise HTTPException(status_code=400, detail="Cannot send a deleted job")
     if not user["is_admin"]:
-        if not access.is_next_in_line(job_id):
+        if not access.may_jump_queue(user) and not access.is_next_in_line(job_id):
             raise HTTPException(status_code=409, detail="Another job is ahead of this one in the queue")
         if not await _printer_is_idle():
             raise HTTPException(status_code=409, detail="The printer is busy")

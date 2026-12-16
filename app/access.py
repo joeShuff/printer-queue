@@ -8,6 +8,8 @@ call instead of re-deriving the rules.
   if its filename still matches. Anyone else (and everyone, for a print
   started on the printer itself) is not its owner: they can't see its name
   or thumbnail, or pause/cancel it. Admins own every print.
+- Admins can grant a regular user extra printer powers (PERMISSIONS). Admins
+  have all of them.
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +21,33 @@ from . import db, printer_link, users_db
 from .config import settings
 
 
+# -- Grantable permissions ----------------------------------------------------
+
+CLEAR_BED = "clear_bed"
+CONTROL_PRINTS = "control_prints"
+SET_TEMPERATURE = "set_temperature"
+CHANGE_FILAMENT = "change_filament"
+JUMP_QUEUE = "jump_queue"
+
+# What an admin can grant a regular user, in the order the admin UI lists them.
+PERMISSIONS: dict[str, str] = {
+    CLEAR_BED:       "Mark the bed as cleared after anyone's print",
+    CONTROL_PRINTS:  "Pause, resume or cancel anyone's print",
+    SET_TEMPERATURE: "Set bed and nozzle temperatures",
+    CHANGE_FILAMENT: "Change IFS filament (set slots, load and unload)",
+    JUMP_QUEUE:      "Send their own jobs ahead of other people's",
+}
+
+
+def clean_permissions(perms: Any) -> list[str]:
+    """Known permission names only, in PERMISSIONS order. Raises 422 on an unknown one."""
+    perms = set(perms or [])
+    unknown = perms - PERMISSIONS.keys()
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown permission: {', '.join(sorted(unknown))}")
+    return [p for p in PERMISSIONS if p in perms]
+
+
 @dataclass(frozen=True)
 class Who:
     """Someone acting on the queue: a logged-in user or a slicer code.
@@ -28,10 +57,24 @@ class Who:
     """
     id: int | None
     is_admin: bool
+    permissions: frozenset[str] = frozenset()
+
+    def may(self, permission: str) -> bool:
+        return self.is_admin or permission in self.permissions
 
 
 def who(user: dict[str, Any]) -> Who:
-    return Who(user["id"], user["is_admin"])
+    return Who(user["id"], user["is_admin"], frozenset(user.get("permissions") or ()))
+
+
+def has(user: dict[str, Any], permission: str) -> bool:
+    """True if this user is an admin or was granted the permission."""
+    return who(user).may(permission)
+
+
+def require(user: dict[str, Any], permission: str) -> None:
+    if not has(user, permission):
+        raise HTTPException(status_code=403, detail="You don't have permission to do that")
 
 
 def capabilities(user: dict[str, Any]) -> dict[str, bool]:
@@ -41,8 +84,8 @@ def capabilities(user: dict[str, Any]) -> dict[str, bool]:
         "see_all_jobs": admin,
         "send_next": admin,
         "purge": admin,
-        "printer_settings": admin,  # temperatures and IFS filament
         "manage_users": admin,
+        **{p: has(user, p) for p in PERMISSIONS},
     }
 
 
@@ -59,6 +102,10 @@ def owned_job(job_id: int, user: dict[str, Any]) -> dict[str, Any]:
     if not job or (not user["is_admin"] and job.get("owner_id") != user["id"]):
         raise HTTPException(status_code=404, detail="Job not found")
     return job
+
+
+def may_jump_queue(user: dict[str, Any]) -> bool:
+    return has(user, JUMP_QUEUE)
 
 
 def is_next_in_line(job_id: int) -> bool:
@@ -125,8 +172,34 @@ async def require_print_owner(user: dict[str, Any]) -> None:
 
 
 LIGHT_COMMAND = "lightControl_cmd"
+JOB_COMMAND = "jobCtl_cmd"
+CLEAR_BED_COMMAND = ("stateCtrl_cmd", "setClearPlatform")
 
 
-async def may_send_command(w: Who, cmd: str) -> bool:
-    """Anyone can switch the light; other printer commands are for the print's owner."""
-    return cmd == LIGHT_COMMAND or await owns_print_now(w)
+def is_clear_bed(cmd: str, args: dict | None) -> bool:
+    return (cmd, (args or {}).get("action")) == CLEAR_BED_COMMAND
+
+
+async def may_clear_bed(w: Who) -> bool:
+    """Confirm the bed is empty: the last print's owner, admins, and anyone granted clear_bed."""
+    return w.may(CLEAR_BED) or await owns_print_now(w)
+
+
+def may_control_print(w: Who, detail: dict) -> bool:
+    """Pause, resume or cancel the print on the bed."""
+    return w.may(CONTROL_PRINTS) or owns_current_print(w, detail)
+
+
+async def may_send_command(w: Who, cmd: str, args: dict | None = None) -> bool:
+    """
+    Anyone can switch the light. Clearing the bed and pause/resume/cancel
+    are for the print's owner, admins, and users granted that permission.
+    Any other raw command is for the print's owner or an admin.
+    """
+    if cmd == LIGHT_COMMAND:
+        return True
+    if is_clear_bed(cmd, args):
+        return await may_clear_bed(w)
+    if cmd == JOB_COMMAND and w.may(CONTROL_PRINTS):
+        return True
+    return await owns_print_now(w)
