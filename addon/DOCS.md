@@ -27,9 +27,28 @@ OrcaSlicer connects **directly** to the addon on port 8898 — not through the H
 | IP Address | Your HA host IP (e.g. `192.168.1.10`) |
 | Port | `8898` |
 | Serial Number | Same as `printer_serial` in addon config |
-| Check Code | Same as `printer_check_code` in addon config |
+| Check Code | Your own check code, from the **Connect** button in the queue UI |
 
-Click the **Connect** button in the queue UI to see these values.
+Click the **Connect** button in the queue UI to see these values. Each user has their own check code, which is how uploads land in their queue. The printer's real `printer_check_code` still works and uploads as the admin.
+
+## Users
+
+The first time you open the queue you create the admin account. Existing prints are given to the admin. Other people can create accounts while the admin has **Allow signups** turned on in the admin page. Each user sees only their own queue. Other users' prints show as "Another user's print", and the camera and light are only available during your own print. An admin can grant more from **Permissions** on each user, and can cap how many jobs a user has queued at once.
+
+The queue has its own logins, separate from Home Assistant users, so you log in once inside the HA panel too.
+
+### Home Assistant automations
+
+Calls to the queue API now need a token. Create one from your account in the queue UI (an admin's token for `/queue/next`) and send it as a header:
+
+```yaml
+rest_command:
+  print_queue_next:
+    url: "http://<ha-host>:8898/queue/next"
+    method: post
+    headers:
+      Authorization: "Bearer pq_xxxxxxxx"
+```
 
 ## Web UI
 
@@ -41,3 +60,14 @@ The queue UI is accessible:
 ## Data storage
 
 Files and the queue database are stored in `/share/printer-queue` — shared HA storage that survives addon updates and reinstalls.
+### Moving from the Docker image
+
+Your queue, users, tokens and slicer check codes carry over with a backup:
+
+1. In the old install, open **Admin → Backup → Export backup**. The zip is built on the server; when the export shows **Ready**, press **Download**. Ready exports are kept for 7 days.
+2. Stop the old container so nothing new is queued there.
+3. Start this add-on and open it. On the "Create the admin account" screen, choose **Restore a backup** and pick the zip.
+4. Log in with your old account.
+5. In OrcaSlicer, change the printer's IP to your HA host. Check codes stay the same.
+
+An admin can also import later from **Admin → Backup**, which replaces everything on this install.

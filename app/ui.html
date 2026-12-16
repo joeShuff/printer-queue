@@ -71,7 +71,14 @@
       #root header { padding-left:12px !important; padding-right:12px !important; }
       #root .stats-grid > div, #root .stats-grid > button { min-height:64px; }
     }
+    /* Modal dialog: fades in, panel scales from 0.96; reduced motion keeps only the fade */
+    .pq-dialog { position:fixed; inset:0; margin:auto; padding:0; border:0; border-radius:12px; width:calc(100% - 32px); height:fit-content; max-height:min(85dvh, 44rem); overflow:hidden; }
+    .pq-dialog[open] { display:flex; flex-direction:column; animation:pq-dialog-in 420ms cubic-bezier(.16,1,.3,1); }
+    .pq-dialog::backdrop { background:var(--scrim); animation:pq-fade-in 420ms cubic-bezier(.16,1,.3,1); }
+    @keyframes pq-dialog-in { from { opacity:0; transform:scale(.96); } }
+    @keyframes pq-fade-in { from { opacity:0; } }
     @media (prefers-reduced-motion:reduce) {
+      .pq-dialog[open], .pq-dialog::backdrop { animation:pq-fade-in 150ms linear !important; }
       *, *::before, *::after { scroll-behavior:auto !important; animation-duration:.01ms !important; transition-duration:.01ms !important; }
     }
   </style>
@@ -100,7 +107,10 @@ function useScrollLock() {
     };
   }, []);
 }
-const API = "";
+// Base path the UI is served under. Direct access is "/", so this is "".
+// Behind Home Assistant ingress the page lives at /api/hassio_ingress/<token>/,
+// and API calls must keep that prefix or they go to Home Assistant instead.
+const API = window.location.pathname.replace(/\/+$/, "");
 
 // ── Palette ──────────────────────────────────────────────────────────────────
 function makepalette(dark) {
@@ -156,6 +166,7 @@ function fmt_time(s) {
 }
 function fmt_size(b) {
   if (!b) return "—";
+  if (b > 1e9) return `${(b/1e9).toFixed(2)} GB`;
   if (b > 1e6) return `${(b/1e6).toFixed(1)} MB`;
   if (b > 1e3) return `${Math.round(b/1e3)} KB`;  return `${b} B`;
 }
@@ -203,7 +214,7 @@ function StatusChip({
 }
 
 function Btn({
-  onClick, disabled, loading, variant="default", size="md", children, title }) {
+  onClick, disabled, loading, variant="default", size="md", children, title, type="button", ...aria }) {
   const C = useC();
   const styles = {
     primary: { background:C.teal, color:"#fff", border:"none" },
@@ -214,7 +225,7 @@ function Btn({
   const pad = size === "sm" ? "6px 12px" : "8px 16px";
   const s = styles[variant] || styles.default;
   return (
-    <button onClick={onClick} disabled={disabled||loading} title={title}
+    <button type={type} onClick={onClick} disabled={disabled||loading} title={title} {...aria}
             className="ripple" style={{
       ...s, padding:pad, borderRadius:6,
       fontSize:13, fontWeight:500, cursor:"pointer",
@@ -278,6 +289,54 @@ function Toast({
   );
 }
 
+// ── Generic Modal ─────────────────────────────────────────────────────────────
+// Native <dialog> opened with showModal(): focus trap, Escape and an inert page
+// behind it come from the browser. First focus goes to the first live control.
+function normaliseHex(value) {
+  const clean = String(value || "").replace(/^#/, "").toUpperCase();
+  return /^[0-9A-F]{6}/.test(clean) ? `#${clean.slice(0, 6)}` : "#FFFFFF";
+}
+
+function paletteName(palette, hex) {
+  const match = palette.find(c => c.hex === normaliseHex(hex));
+  return match ? match.name : null;
+}
+
+function Modal({ title, subtitle, onClose, maxWidth=480, children }) {
+  const C = useC();
+  useScrollLock();
+  const ref = React.useRef(null);
+  const titleId = React.useId();
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog.open) dialog.showModal();
+    const first = dialog.querySelector(".pq-dialog-body :is(input,select,textarea,button):not(:disabled)");
+    (first || dialog.querySelector("button")).focus();
+  }, []);
+  return (
+    <dialog ref={ref} className="pq-dialog elev-3" aria-labelledby={titleId}
+      onCancel={e => { e.preventDefault(); onClose(); }}
+      onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      style={{
+        "--scrim": `color-mix(in srgb, ${C.primary} 55%, transparent)`,
+        background:C.surface, color:C.textPri, maxWidth,
+      }}>
+      <div style={{padding:"16px 20px",borderBottom:`1px solid ${C.border}`,display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}>
+        <div style={{minWidth:0}}>
+          <h2 id={titleId} style={{fontWeight:500,fontSize:15}}>{title}</h2>
+          {subtitle && <div style={{marginTop:4}}>{subtitle}</div>}
+        </div>
+        <IconBtn onClick={onClose} title="Close" icon={
+          <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/>
+          </svg>
+        }/>
+      </div>
+      <div className="pq-dialog-body" style={{overflowY:"auto",overscrollBehavior:"contain"}}>{children}</div>
+    </dialog>
+  );
+}
+
 // ── Connection Modal ───────────────────────────────────────────────────────────
 function ConnectionModal({
   onClose }) {
@@ -287,7 +346,7 @@ function ConnectionModal({
   const [copied, setCopied] = useState(null);
 
   useEffect(() => {
-    fetch(`${API}/server/info`).then(r=>r.json()).then(setInfo).catch(()=>{});
+    api("/server/info").then(setInfo).catch(()=>{});
   }, []);
 
   function copy(label, val) {
@@ -341,10 +400,15 @@ function ConnectionModal({
           <Field label="Serial"    value={info?.proxy?.serial}/>
           <Field label="Check Code" value={info?.proxy?.check_code}/>
         </div>
-        <div style={{padding:"8px 20px 16px",background:C.bg}}>
+        <div style={{padding:"8px 20px 16px",background:C.bg,display:"flex",flexDirection:"column",gap:4}}>
           <div style={{fontSize:12,color:C.textMuted}}>
-            Real printer IP (do not enter in OrcaSlicer): <strong>{info?.printer?.ip||"—"}</strong>
+            This check code is yours: uploads sent with it go to your queue.
           </div>
+          {info?.printer && (
+            <div style={{fontSize:12,color:C.textMuted}}>
+              Real printer IP (do not enter in OrcaSlicer): <strong>{info.printer.ip||"—"}</strong>
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -465,7 +529,7 @@ function FilamentPicker({
 
 // ── Printer Panel ─────────────────────────────────────────────────────────────
 function PrinterPanel({
-  printer, loading, onControl, onRefresh }) {
+  printer, loading, onControl, onRefresh, canTemperature, canFilament }) {
   const C = useC();
   const [expanded, setExpanded] = useState(false);
   const [showConn, setShowConn] = useState(false);
@@ -475,6 +539,10 @@ function PrinterPanel({
   const printing = state?.toLowerCase() === "printing";
   const paused   = state?.toLowerCase() === "pause" || state?.toLowerCase() === "paused";
   const active   = printing || paused;
+  // Someone else's print: name and thumbnail are hidden by the server.
+  const othersPrint = !!printer?.print_hidden;
+  const canControl  = printer?.can_control_print !== false;
+  const canClearBed = printer?.can_clear_bed !== false;
 
   const progress = printer?.progress != null
     ? (printer.progress <= 1 ? Math.round(printer.progress*100) : Math.round(printer.progress))
@@ -500,6 +568,10 @@ function PrinterPanel({
   const [nozzleTempDraft, setNozzleTempDraft] = useState("0");
   const [temperatureBusy, setTemperatureBusy] = useState(null);
   const [temperatureMessage, setTemperatureMessage] = useState("");
+  const [showTemps, setShowTemps] = useState(false);
+  const [showFilament, setShowFilament] = useState(false);
+  const [palette, setPalette] = useState([]);
+  const [colourPickerSlot, setColourPickerSlot] = useState(null);
   const temperatureAvailable = ["ready","idle","completed","cancel"].includes(String(state).toLowerCase());
   const filamentAvailable = printer?.has_matl_station && ["ready","idle","completed","cancel"].includes(String(state).toLowerCase()) && !Number(printer?.ifs_state_action || 0);
 
@@ -511,7 +583,7 @@ function PrinterPanel({
         if (!next[slot.slotId]) {
           next[slot.slotId] = {
             material_name: slot.materialName || "PLA",
-            color: (slot.materialColor || "#FFFFFF").replace("#", ""),
+            color: normaliseHex(slot.materialColor),
           };
         }
       });
@@ -519,18 +591,17 @@ function PrinterPanel({
     });
   }, [JSON.stringify(slotInfos)]);
 
+  useEffect(() => {
+    if (!showFilament || palette.length) return;
+    fetch(`${API}/printer/filaments/palette`).then(r => r.json()).then(d => setPalette(d.colors || [])).catch(() => {});
+  }, [showFilament]);
+
   async function setTemperature(kind, value) {
     setTemperatureBusy(kind);
     setTemperatureMessage("");
     try {
       const payload = kind === "bed" ? {bed_temp: value} : {nozzle_temp: value};
-      const response = await fetch(`${API}/printer/temperature`, {
-        method: "POST",
-        headers: {"Content-Type":"application/json"},
-        body: JSON.stringify(payload),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Temperature command failed");
+      await api("/printer/temperature", {method:"POST", body:payload});
       setTemperatureMessage(kind === "bed"
         ? (value === -100 ? "Bed heater switched off" : `Bed target set to ${value}°C`)
         : (value === -100 ? "Nozzle heater switched off" : `Nozzle target set to ${value}°C`));
@@ -547,13 +618,7 @@ function PrinterPanel({
     setFilamentBusy(key);
     setFilamentMessage("");
     try {
-      const response = await fetch(`${API}/printer/filaments/${kind}`, {
-        method: "POST",
-        headers: {"Content-Type":"application/json"},
-        body: JSON.stringify(payload),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Filament operation failed");
+      await api(`/printer/filaments/${kind}`, {method:"POST", body:payload});
       setFilamentMessage(kind === "action" ? `${payload.action} command sent for slot ${payload.slot}` : `Slot ${payload.slot} updated`);
       if (onRefresh) await onRefresh();    } catch (error) {
       setFilamentMessage(error.message);
@@ -600,22 +665,34 @@ function PrinterPanel({
         {/* Print job */}
         {(printer?.thumb_url || printer?.file) && (
           <div style={{padding:"16px",display:"flex",gap:14,borderBottom:`1px solid ${C.border}`}}>
+            {othersPrint && (
+              <div title="This print belongs to another user" style={{
+                width:72,height:72,borderRadius:8,flexShrink:0,
+                border:`1px dashed ${C.border}`,background:C.bg,color:C.textMuted,
+                display:"flex",alignItems:"center",justifyContent:"center",
+              }}>
+                <svg width="26" height="26" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+                </svg>
+              </div>
+            )}
             {printer?.thumb_url && (
               <div style={{
                 width:72,height:72,borderRadius:8,overflow:"hidden",
                 border:`1px solid ${C.border}`,background:C.bg,flexShrink:0,
               }}>
-                <img src={printer.thumb_url} alt="Current print"
+                <img src={`${API}${printer.thumb_url}`} alt="Current print"
                      style={{width:"100%",height:"100%",objectFit:"contain"}}
                      onError={e=>e.target.parentElement.style.display="none"}/>
               </div>
             )}
             <div style={{flex:1,minWidth:0}}>
               <div style={{
-                fontSize:13,fontWeight:500,color:C.textPri,
+                fontSize:13,fontWeight:500,color:othersPrint ? C.textSec : C.textPri,
+                fontStyle:othersPrint ? "italic" : undefined,
                 whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",
                 marginBottom:8,
-              }}>{printer?.file || "—"}</div>
+              }}>{printer?.file || "—"}{printer?.owner ? <span style={{fontWeight:400,color:C.textMuted}}> · {printer.owner}</span> : null}</div>
               {/* Progress bar */}
               <div style={{height:4,borderRadius:99,background:C.border,overflow:"hidden",marginBottom:6}}>
                 <div style={{
@@ -668,7 +745,7 @@ function PrinterPanel({
 
         {/* Controls */}
         <div style={{padding:"12px 16px",display:"flex",gap:8,flexWrap:"wrap",borderTop:`1px solid ${C.border}`}}>
-          {active && (
+          {active && canControl && (
             <>
               {printing && (
                 <Btn onClick={() => onControl("jobCtl_cmd",{action:"pause"})} variant="default" size="sm">
@@ -686,16 +763,22 @@ function PrinterPanel({
               </Btn>
             </>
           )}
-          <div style={{marginLeft:"auto"}}>
+          <div style={{marginLeft:"auto",display:"flex",gap:8,flexWrap:"wrap"}}>
+            {canTemperature && <Btn onClick={() => setShowTemps(true)} variant="default" size="sm">Temperature</Btn>}
+            {canFilament && printer?.has_matl_station && (
+              <Btn onClick={() => setShowFilament(true)} variant="default" size="sm">Filament</Btn>
+            )}
             <Btn onClick={() => onControl("lightControl_cmd",{status:printer?.light==="open"?"close":"open"})}
-                 variant="ghost" size="sm">
+                 disabled={printer?.can_light === false}
+                 title={printer?.can_light === false ? "You can switch the light during your own prints" : undefined}
+                 variant="default" size="sm">
               Light · {printer?.light==="open" ? "On" : "Off"}
             </Btn>
           </div>
         </div>
 
         {/* Clear platform */}
-        {!active && printer?.file && (
+        {!active && printer?.file && canClearBed && (
           <div style={{padding:"12px 16px",display:"flex",alignItems:"center",gap:12,borderTop:`1px solid ${C.border}`,background:C.successBg}}>
             <span style={{fontSize:13,color:C.success,flex:1}}>Print complete — bed clear?</span>
             <Btn onClick={() => onControl("stateCtrl_cmd",{action:"setClearPlatform"})} variant="primary" size="sm">
@@ -705,11 +788,10 @@ function PrinterPanel({
         )}
 
         {/* Temperature controls */}
-        <div style={{padding:"14px 16px",borderTop:`1px solid ${C.border}`}}>
-          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
-            <div style={{fontSize:12,fontWeight:600,color:C.textPri,textTransform:"uppercase",letterSpacing:"0.05em"}}>Temperature control</div>
-            <Chip label={temperatureAvailable ? "Ready" : "Printer busy"} color={temperatureAvailable ? C.success : C.warning}/>
-          </div>
+        {showTemps && canTemperature && (
+        <Modal title="Temperature control" onClose={() => setShowTemps(false)}
+               subtitle={<Chip label={temperatureAvailable ? "Ready" : "Printer busy"} color={temperatureAvailable ? C.success : C.warning}/>}>
+        <div style={{padding:"16px 20px"}}>
           <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:10}}>
             <div style={{background:C.bg,border:`1px solid ${C.border}`,borderRadius:8,padding:10,minWidth:0}}>
               <div style={{fontSize:12,fontWeight:500,color:C.textPri,marginBottom:6}}>Bed</div>
@@ -739,17 +821,17 @@ function PrinterPanel({
           {temperatureMessage && <div style={{fontSize:12,color:temperatureMessage.toLowerCase().includes("failed")||temperatureMessage.toLowerCase().includes("only available")?C.error:C.success,marginTop:8}}>{temperatureMessage}</div>}
           <div style={{fontSize:11,color:C.textMuted,marginTop:8}}>Heaters can be controlled independently. Controls are disabled while a print is active.</div>
         </div>
+        </Modal>
+        )}
 
         {/* Filament management */}
-        {printer?.has_matl_station && (
-          <div style={{padding:"14px 16px",borderTop:`1px solid ${C.border}`}}>
-            <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
-              <div style={{fontSize:12,fontWeight:600,color:C.textPri,textTransform:"uppercase",letterSpacing:"0.05em"}}>Filament management</div>
-              <Chip label={Number(printer?.ifs_state_action||0) ? "IFS busy" : filamentAvailable ? "Ready" : "Printer busy"} color={filamentAvailable?C.success:C.warning} />
-            </div>
+        {showFilament && canFilament && printer?.has_matl_station && (
+          <Modal title="Filament management" maxWidth={560} onClose={() => setShowFilament(false)}
+                 subtitle={<Chip label={Number(printer?.ifs_state_action||0) ? "IFS busy" : filamentAvailable ? "Ready" : "Printer busy"} color={filamentAvailable?C.success:C.warning} />}>
+          <div style={{padding:"16px 20px"}}>
             <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:10}}>
               {slotInfos.map(slot => {
-                const draft = slotDrafts[slot.slotId] || {material_name:slot.materialName||"PLA",color:(slot.materialColor||"#FFFFFF").replace("#","")};
+                const draft = slotDrafts[slot.slotId] || {material_name:slot.materialName||"PLA",color:normaliseHex(slot.materialColor)};
                 const isCurrent = Number(slot.slotId) === Number(currentSlot);
                 const busy = !!filamentBusy;
                 const empty = !slot.hasFilament;
@@ -757,7 +839,7 @@ function PrinterPanel({
                 return (
                   <div key={slot.slotId} style={{border:`1px solid ${isCurrent?C.teal:C.border}`,background:isCurrent?C.tealLight:C.bg,borderRadius:8,padding:10,minWidth:0,opacity:empty?0.6:1}}>
                     <div style={{display:"flex",alignItems:"center",gap:7,marginBottom:8}}>
-                      <span style={{width:18,height:18,borderRadius:5,background:`#${draft.color}`,border:`1px solid ${C.border}`,flexShrink:0}}/>
+                      <span style={{width:18,height:18,borderRadius:5,background:draft.color,border:`1px solid ${C.border}`,flexShrink:0}}/>
                       <strong style={{fontSize:12}}>Slot {slot.slotId}</strong>
                       <span style={{fontSize:11,color:C.textMuted,marginLeft:"auto"}}>{isCurrent?"In extruder":slot.hasFilament?"Loaded":"Empty"}</span>
                     </div>
@@ -767,9 +849,12 @@ function PrinterPanel({
                     </select>
                     <label style={{display:"block",fontSize:10,color:C.textMuted,marginBottom:3}}>Colour</label>
                     <div style={{display:"flex",gap:6,alignItems:"center",marginBottom:8}}>
-                      <input type="color" value={`#${draft.color}`} disabled={locked} onChange={e=>setSlotDrafts(p=>({...p,[slot.slotId]:{...draft,color:e.target.value.slice(1).toUpperCase()}}))} style={{width:32,height:28,padding:0,border:0,background:"transparent"}}/>
-                      <input value={draft.color} disabled={locked} maxLength={6} onChange={e=>setSlotDrafts(p=>({...p,[slot.slotId]:{...draft,color:e.target.value.replace(/[^0-9a-f]/gi,"").slice(0,6).toUpperCase()}}))} style={{width:76,padding:"5px",border:`1px solid ${C.border}`,borderRadius:5,background:C.surface,color:C.textPri,fontSize:11,fontFamily:"monospace"}}/>
-                      <button disabled={locked || draft.color.length!==6} onClick={()=>filamentRequest("config",{slot:slot.slotId,material_name:draft.material_name,color:draft.color})} style={{marginLeft:"auto",padding:"6px 8px",fontSize:11,border:0,borderRadius:5,background:C.teal,color:"#fff",opacity:locked||draft.color.length!==6?0.45:1}}>Save</button>
+                      <button disabled={locked} onClick={()=>setColourPickerSlot(slot.slotId)} aria-label={`Choose colour for slot ${slot.slotId}`}
+                        style={{flex:1,minWidth:0,display:"flex",alignItems:"center",gap:6,padding:"5px 6px",border:`1px solid ${C.border}`,borderRadius:5,background:C.surface,color:C.textPri,fontSize:12,textAlign:"left",opacity:locked?0.45:1}}>
+                        <span style={{width:16,height:16,borderRadius:"50%",background:draft.color,border:`1px solid ${C.border}`,flexShrink:0}}/>
+                        <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{paletteName(palette, draft.color) || draft.color}</span>
+                      </button>
+                      <button disabled={locked} onClick={()=>filamentRequest("config",{slot:slot.slotId,material_name:draft.material_name,color:draft.color})} style={{padding:"6px 8px",fontSize:11,border:0,borderRadius:5,background:C.teal,color:"#fff",opacity:locked?0.45:1}}>Save</button>
                     </div>
                     <div style={{display:"flex",gap:6}}>
                       <button disabled={locked} onClick={()=>{if(confirm(`Load filament from IFS slot ${slot.slotId}?`)) filamentRequest("action",{slot:slot.slotId,action:"load"});}} style={{flex:1,padding:"7px 4px",border:`1px solid ${C.border}`,borderRadius:5,background:C.surface,color:C.textPri,fontSize:11,opacity:locked?0.4:1}}>Load</button>
@@ -788,6 +873,30 @@ function PrinterPanel({
             {filamentMessage && <div style={{fontSize:12,color:filamentMessage.toLowerCase().includes("failed")||filamentMessage.toLowerCase().includes("error")?C.error:C.textSec,marginTop:8}}>{filamentMessage}</div>}
             <div style={{fontSize:10,color:C.textMuted,marginTop:8}}>Load and unload are only enabled while the printer is idle. Slot metadata changes are sent to the printer.</div>
           </div>
+          </Modal>
+        )}
+        {showFilament && colourPickerSlot != null && (
+          <Modal title={`Slot ${colourPickerSlot} colour`} maxWidth={400} onClose={() => setColourPickerSlot(null)}>
+            <div style={{padding:"14px 16px"}}>
+              <div style={{display:"grid",gridTemplateColumns:"repeat(4,minmax(0,1fr))",gap:8}}>
+                {palette.map(colour => {
+                  const draft = slotDrafts[colourPickerSlot] || {};
+                  const selected = normaliseHex(draft.color) === colour.hex;
+                  return (
+                    <button key={colour.hex} aria-pressed={selected} title={colour.name}
+                      onClick={() => { setSlotDrafts(p => ({...p, [colourPickerSlot]: {...draft, color: colour.hex}})); setColourPickerSlot(null); }}
+                      style={{display:"flex",flexDirection:"column",alignItems:"center",gap:4,padding:"8px 2px",borderRadius:8,cursor:"pointer",
+                              border:`2px solid ${selected ? C.teal : "transparent"}`,background:selected ? C.tealLight : "transparent",color:C.textPri}}>
+                      <span style={{width:34,height:34,borderRadius:"50%",background:colour.hex,border:`1px solid ${C.border}`}}/>
+                      <span style={{fontSize:10,lineHeight:1.2,textAlign:"center"}}>{colour.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {!palette.length && <div style={{fontSize:12,color:C.textMuted}}>Loading colours…</div>}
+              <div style={{fontSize:10,color:C.textMuted,marginTop:10}}>These are the colours the printer's screen can show.</div>
+            </div>
+          </Modal>
         )}
 
         {/* Expand toggle */}
@@ -878,7 +987,7 @@ function PrinterPanel({
 
 // ── Job Card ──────────────────────────────────────────────────────────────────
 function JobCard({
-  job, onDelete, onRequeue, onSend, onChangeMappings, liveSlots, isNext }) {
+  job, onDelete, onRequeue, onSend, onChangeMappings, liveSlots, isNext, showOwner }) {
   const C = useC();
   const mappings   = job.material_mappings || [];
   const thumbUrl   = `${API}/queue/${job.id}/thumbnail`;
@@ -923,6 +1032,10 @@ function JobCard({
               fontSize:13,fontWeight:500,color:C.textPri,
               overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",
             }} title={job.filename}>{job.filename}</span>
+            {showOwner && (
+              <span style={{fontSize:11,color:C.textMuted,flexShrink:0,whiteSpace:"nowrap"}}
+                    title="Owner">· {job.owner_username || (job.owner_id ? "deleted user" : "unassigned")}</span>
+            )}
           </div>
 
           <div style={{display:"flex",alignItems:"center",gap:6,flexShrink:0,flexWrap:"wrap"}}>
@@ -1020,7 +1133,7 @@ function JobCard({
 
 // ── Queue List ────────────────────────────────────────────────────────────────
 function QueueList({
-  queued, display, nextId, liveSlots, onDelete, onRequeue, onSend, onChangeMappings, onReorder }) {
+  queued, display, nextId, liveSlots, onDelete, onRequeue, onSend, onChangeMappings, onReorder, showOwner }) {
   const C = useC();
   const listRef  = useRef(null);
   const drag     = useRef(null);   // {id, pointerId, grabY, lastY, start, raf} while a row is held
@@ -1167,7 +1280,7 @@ function QueueList({
           }}>
             <JobCard job={job} onDelete={onDelete} onRequeue={onRequeue}
                      onSend={onSend} onChangeMappings={onChangeMappings}
-                     liveSlots={liveSlots} isNext={job.id===nextId}/>
+                     liveSlots={liveSlots} isNext={job.id===nextId} showOwner={showOwner}/>
           </div>
         </div>
       ))}
@@ -1176,26 +1289,546 @@ function QueueList({
         <JobCard key={job.id} job={job} onDelete={onDelete}
                  onRequeue={onRequeue} onSend={onSend}
                  onChangeMappings={onChangeMappings}
-                 liveSlots={liveSlots} isNext={job.id===nextId}/>
+                 liveSlots={liveSlots} isNext={job.id===nextId} showOwner={showOwner}/>
       ))}
     </div>
   );
 }
 
-// ── App ───────────────────────────────────────────────────────────────────────
-function App() {
-  const [dark, setDark] = useState(() => {
-    try { return localStorage.getItem("pq-dark") === "1"; } catch { return false; }
+// ── API helper ────────────────────────────────────────────────────────────────
+// JSON in, JSON out; throws with the server's message. A 401 means the
+// session ended, so the app drops back to the login screen.
+let onSessionLost = () => {};
+async function api(url, {method="GET", body} = {}) {
+  const r = await fetch(`${API}${url}`, {
+    method,
+    headers: body !== undefined ? {"Content-Type":"application/json"} : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
-  const C = makepalette(dark);
-
-  function toggleDark() {
-    setDark(v => {
-      const next = !v;
-      try { localStorage.setItem("pq-dark", next ? "1" : "0"); } catch {}
-      return next;
-    });
+  let data = {};
+  try { data = await r.json(); } catch {}
+  if (r.status === 401 && !url.startsWith("/auth/")) onSessionLost();
+  if (!r.ok) {
+    const d = data.detail;
+    throw new Error(Array.isArray(d) ? (d[0]?.msg || "Invalid input") : (d || "Request failed"));
   }
+  return data;
+}
+
+// Sends a backup zip to /admin/import. The import replaces the users too,
+// so the caller reloads the page afterwards to log in with the backup's accounts.
+async function importBackup(file) {
+  const r = await fetch(`${API}/admin/import`, {
+    method:"POST", headers:{"Content-Type":"application/zip"}, body:file,
+  });
+  let data = {};
+  try { data = await r.json(); } catch {}
+  if (!r.ok) throw new Error(data.detail || "Import failed");
+  return data;
+}
+
+function restoredMessage(d) {
+  return `Restored ${d.jobs} job${d.jobs===1?"":"s"} and ${d.users} user${d.users===1?"":"s"}. Log in with an account from the backup.`;
+}
+
+const inputStyle = C => ({
+  width:"100%", padding:"9px 10px", border:`1px solid ${C.border}`, borderRadius:6,
+  background:C.surface, color:C.textPri, fontSize:14,
+});
+
+function Field({ label, children, hint }) {
+  const C = useC();
+  return (
+    <label style={{display:"block"}}>
+      <span style={{display:"block",fontSize:12,color:C.textSec,fontWeight:500,marginBottom:5}}>{label}</span>
+      {children}
+      {hint && <span style={{display:"block",fontSize:11,color:C.textMuted,marginTop:4}}>{hint}</span>}
+    </label>
+  );
+}
+
+function SectionTitle({ children }) {
+  const C = useC();
+  return <div style={{fontSize:11,color:C.teal,fontWeight:500,textTransform:"uppercase",letterSpacing:"0.06em",marginBottom:10}}>{children}</div>;
+}
+
+// ── Login / setup / register ──────────────────────────────────────────────────
+function AuthScreen({ state, onAuthed }) {
+  const C = useC();
+  const setup = state.needs_setup;
+  const [mode, setMode] = useState("login");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPw, setConfirmPw] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [restored, setRestored] = useState("");
+  const restoreInput = useRef(null);
+  const creating = setup || mode === "register";
+
+  async function restore(e) {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    setError(""); setRestoring(true);
+    try {
+      setRestored(restoredMessage(await importBackup(file)));
+      setTimeout(() => location.reload(), 2000);
+    } catch (err) { setError(err.message); setRestoring(false); }
+  }
+
+  async function submit(e) {
+    e.preventDefault();
+    setError("");
+    if (creating && password !== confirmPw) { setError("Passwords don't match"); return; }
+    setBusy(true);
+    try {
+      const url = setup ? "/auth/setup" : mode === "register" ? "/auth/register" : "/auth/login";
+      const d = await api(url, {method:"POST", body:{username, password}});
+      onAuthed(d.user);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  }
+
+  const title = setup ? "Create the admin account" : mode === "register" ? "Create an account" : "Log in";
+  const subtitle = setup
+    ? "This is a new installation. The admin can manage users and the printer. Any prints already in the queue will belong to this account."
+    : mode === "register" ? "Your prints get their own queue. Other people can't see them." : "Log in to see your print queue.";
+
+  return (
+    <div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",padding:16,fontFamily:"'Roboto',sans-serif"}}>
+      <form onSubmit={submit} className="elev-1" style={{background:C.surface,borderRadius:12,width:"100%",maxWidth:380,overflow:"hidden"}}>
+        <div style={{background:C.primary,color:"#fff",padding:"14px 20px",display:"flex",alignItems:"center",gap:10}}>
+          <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24" opacity={0.9}>
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M17 17H7a2 2 0 01-2-2V5a2 2 0 012-2h10a2 2 0 012 2v10a2 2 0 01-2 2z"/>
+          </svg>
+          <span style={{fontWeight:500,fontSize:15}}>Print Queue</span>
+          <span style={{fontSize:12,opacity:0.55}}>AD5X</span>
+        </div>
+        <div style={{padding:"20px",display:"flex",flexDirection:"column",gap:14}}>
+          <div>
+            <h1 style={{fontSize:17,fontWeight:500,color:C.textPri}}>{title}</h1>
+            <p style={{fontSize:13,color:C.textMuted,marginTop:4,lineHeight:1.45}}>{subtitle}</p>
+          </div>
+          <Field label="Username">
+            <input value={username} onChange={e=>setUsername(e.target.value)} autoFocus
+                   autoComplete="username" autoCapitalize="none" spellCheck={false} style={inputStyle(C)}/>
+          </Field>
+          <Field label="Password" hint={creating ? "At least 8 characters" : undefined}>
+            <input type="password" value={password} onChange={e=>setPassword(e.target.value)}
+                   autoComplete={creating ? "new-password" : "current-password"} style={inputStyle(C)}/>
+          </Field>
+          {creating && (
+            <Field label="Confirm password">
+              <input type="password" value={confirmPw} onChange={e=>setConfirmPw(e.target.value)}
+                     autoComplete="new-password" style={inputStyle(C)}/>
+            </Field>
+          )}
+          {error && <div role="alert" style={{fontSize:13,color:C.error,background:C.errorBg,padding:"8px 10px",borderRadius:6}}>{error}</div>}
+          <button type="submit" disabled={busy || !username || !password} className="ripple" style={{
+            background:C.teal,color:"#fff",border:"none",borderRadius:6,padding:"10px 16px",
+            fontSize:14,fontWeight:500,cursor:"pointer",opacity:busy||!username||!password?0.5:1,
+          }}>{busy ? "…" : setup ? "Create admin account" : mode === "register" ? "Create account" : "Log in"}</button>
+          {setup && (
+            <>
+              <input ref={restoreInput} type="file" accept=".zip,application/zip" onChange={restore} style={{display:"none"}}/>
+              {restored
+                ? <div role="status" style={{fontSize:13,color:C.teal,background:C.tealLight,padding:"8px 10px",borderRadius:6}}>{restored}</div>
+                : <button type="button" disabled={restoring} onClick={() => restoreInput.current.click()}
+                          style={{background:"none",border:"none",color:C.teal,fontSize:13,cursor:"pointer",padding:4,opacity:restoring?0.5:1}}>
+                    {restoring ? "Restoring backup…" : "Moving from another install? Restore a backup"}
+                  </button>}
+            </>
+          )}
+          {!setup && state.allow_signups && (
+            <button type="button" onClick={() => { setMode(m => m === "login" ? "register" : "login"); setError(""); }}
+                    style={{background:"none",border:"none",color:C.teal,fontSize:13,cursor:"pointer",padding:4}}>
+              {mode === "login" ? "No account? Create one" : "Already have an account? Log in"}
+            </button>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+}
+
+// ── Account modal (everyone) ──────────────────────────────────────────────────
+function AccountModal({ me, onClose, onLogout, toast }) {
+  const C = useC();
+  const [code, setCode] = useState(me.slicer_code);
+  const [pw, setPw] = useState({current:"", next:""});
+  const [pwBusy, setPwBusy] = useState(false);
+  const [tokens, setTokens] = useState([]);
+  const [tokenName, setTokenName] = useState("");
+  const [newToken, setNewToken] = useState(null);
+
+  const loadTokens = useCallback(() => api("/auth/tokens").then(d => setTokens(d.tokens)).catch(()=>{}), []);
+  useEffect(() => { loadTokens(); }, [loadTokens]);
+
+  async function regenerate() {
+    if (!confirm("Make a new slicer check code? The old one stops working, so you'll need to update OrcaSlicer.")) return;
+    try { setCode((await api("/auth/slicer-code", {method:"POST"})).slicer_code); toast("New check code created"); }
+    catch (e) { toast(e.message, "error"); }
+  }
+  async function changePassword(e) {
+    e.preventDefault();
+    setPwBusy(true);
+    try {
+      await api("/auth/password", {method:"POST", body:{current_password:pw.current, new_password:pw.next}});
+      setPw({current:"", next:""}); toast("Password changed");
+    } catch (err) { toast(err.message, "error"); }
+    finally { setPwBusy(false); }
+  }
+  async function createToken(e) {
+    e.preventDefault();
+    try {
+      const d = await api("/auth/tokens", {method:"POST", body:{name:tokenName}});
+      setNewToken(d.token); setTokenName(""); loadTokens();
+    } catch (err) { toast(err.message, "error"); }
+  }
+  async function revoke(t) {
+    if (!confirm(`Revoke the token "${t.name}"? Anything using it stops working.`)) return;
+    try { await api(`/auth/tokens/${t.id}`, {method:"DELETE"}); loadTokens(); }
+    catch (e) { toast(e.message, "error"); }
+  }
+
+  const row = {display:"flex",alignItems:"center",gap:10,padding:"8px 0",borderBottom:`1px solid ${C.border}`};
+  return (
+    <Modal title="Your account" maxWidth={520} onClose={onClose}
+           subtitle={<span style={{fontSize:12,color:C.textMuted}}>{me.username} · {me.is_admin ? "Admin" : "User"}</span>}>
+      <div style={{padding:"16px 20px",display:"flex",flexDirection:"column",gap:22}}>
+        <section>
+          <SectionTitle>OrcaSlicer check code</SectionTitle>
+          <div style={{display:"flex",alignItems:"center",gap:10}}>
+            <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:18,letterSpacing:"0.08em",color:C.textPri}}>{code}</span>
+            <Btn size="sm" onClick={() => navigator.clipboard.writeText(code).then(()=>toast("Copied"))}>Copy</Btn>
+            <Btn size="sm" variant="ghost" onClick={regenerate}>New code</Btn>
+          </div>
+          <p style={{fontSize:12,color:C.textMuted,marginTop:6,lineHeight:1.45}}>
+            Uploads sent with this code go to your queue. Use the Connect button on the printer card for the full OrcaSlicer settings.
+          </p>
+        </section>
+
+        <form onSubmit={changePassword}>
+          <SectionTitle>Change password</SectionTitle>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+            <Field label="Current password">
+              <input type="password" value={pw.current} autoComplete="current-password"
+                     onChange={e=>setPw(p=>({...p,current:e.target.value}))} style={inputStyle(C)}/>
+            </Field>
+            <Field label="New password">
+              <input type="password" value={pw.next} autoComplete="new-password"
+                     onChange={e=>setPw(p=>({...p,next:e.target.value}))} style={inputStyle(C)}/>
+            </Field>
+          </div>
+          <div style={{marginTop:10}}>
+            <Btn variant="primary" size="sm" loading={pwBusy} disabled={!pw.current || pw.next.length < 8}
+                 onClick={changePassword}>Change password</Btn>
+          </div>
+        </form>
+
+        <section>
+          <SectionTitle>API tokens</SectionTitle>
+          <p style={{fontSize:12,color:C.textMuted,marginBottom:8,lineHeight:1.45}}>
+            For Home Assistant and scripts. Send as <code>Authorization: Bearer &lt;token&gt;</code>.
+            A token acts as you{me.can.send_next ? ", so yours can call admin endpoints like /queue/next" : ""}.
+          </p>
+          {tokens.map(t => (
+            <div key={t.id} style={row}>
+              <span style={{fontSize:13,color:C.textPri,flex:1}}>{t.name}</span>
+              <span style={{fontSize:11,color:C.textMuted}}>{t.last_used_at ? `Used ${fmt_date(t.last_used_at)}` : "Never used"}</span>
+              <Btn size="sm" variant="ghost" onClick={() => revoke(t)}>Revoke</Btn>
+            </div>
+          ))}
+          {newToken && (
+            <div style={{background:C.successBg,borderRadius:6,padding:"10px 12px",margin:"8px 0",fontSize:12,color:C.textPri}}>
+              <div style={{marginBottom:6}}>Copy this token now. It won't be shown again.</div>
+              <div style={{display:"flex",gap:8,alignItems:"center"}}>
+                <code style={{flex:1,wordBreak:"break-all",fontSize:12}}>{newToken}</code>
+                <Btn size="sm" onClick={() => navigator.clipboard.writeText(newToken).then(()=>toast("Copied"))}>Copy</Btn>
+              </div>
+            </div>
+          )}
+          <form onSubmit={createToken} style={{display:"flex",gap:8,marginTop:8}}>
+            <input placeholder="Token name, e.g. Home Assistant" value={tokenName}
+                   onChange={e=>setTokenName(e.target.value)} style={{...inputStyle(C),flex:1}}/>
+            <Btn size="sm" variant="default" disabled={!tokenName.trim()} onClick={createToken}>Create</Btn>
+          </form>
+        </section>
+
+        <div style={{display:"flex",justifyContent:"flex-end",borderTop:`1px solid ${C.border}`,paddingTop:14}}>
+          <Btn variant="danger" size="sm" onClick={onLogout}>Log out</Btn>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ── Admin modal ───────────────────────────────────────────────────────────────
+// Most jobs a user may have queued at once. Empty means unlimited (-1 on the server).
+function UploadLimit({ u, onSave }) {
+  const C = useC();
+  const [draft, setDraft] = useState(u.upload_limit >= 0 ? String(u.upload_limit) : "");
+  useEffect(() => { setDraft(u.upload_limit >= 0 ? String(u.upload_limit) : ""); }, [u.upload_limit]);
+  const value = draft.trim() === "" ? -1 : Number(draft);
+  const valid = Number.isInteger(value) && value >= -1;
+  const changed = valid && value !== u.upload_limit;
+  return (
+    <form onSubmit={e => { e.preventDefault(); if (changed) onSave(value); }}
+          style={{display:"flex",alignItems:"center",gap:10,padding:"8px 0 4px",borderTop:`1px solid ${C.border}`,marginTop:4,flexWrap:"wrap"}}>
+      <label htmlFor={`limit-${u.id}`} style={{fontSize:13,color:C.textPri,flex:"1 1 180px"}}>Most jobs queued at once</label>
+      <input id={`limit-${u.id}`} type="number" min="0" step="1" inputMode="numeric" placeholder="Unlimited"
+             value={draft} onChange={e => setDraft(e.target.value)} style={{...inputStyle(C),width:110}}/>
+      <Btn size="sm" variant="primary" disabled={!changed} onClick={() => onSave(value)}>Save</Btn>
+    </form>
+  );
+}
+
+// ── Backup (inside the admin modal) ───────────────────────────────────────────
+// Export runs as a server job: start it, then download the zip from the list
+// once it's ready. Zips are deleted after retention_days; rows stay as history.
+function BackupSection({ toast }) {
+  const C = useC();
+  const [exports, setExports] = useState(null);
+  const [retention, setRetention] = useState(7);
+  const [starting, setStarting] = useState(false);
+  const running = !!exports?.some(e => e.status === "running");
+
+  const load = useCallback(async () => {
+    try { const d = await api("/admin/exports"); setExports(d.exports); setRetention(d.retention_days); }
+    catch (e) { toast(e.message, "error"); }
+  }, [toast]);
+  useEffect(() => { load(); }, [load]);
+  // Poll while a job runs, then stop.
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(load, 2000);
+    return () => clearInterval(t);
+  }, [running, load]);
+
+  async function start() {
+    setStarting(true);
+    try { await api("/admin/exports", {method:"POST"}); await load(); }
+    catch (e) { toast(e.message, "error"); }
+    finally { setStarting(false); }
+  }
+  async function remove(e) {
+    try { await api(`/admin/exports/${e.id}`, {method:"DELETE"}); toast("Export deleted"); await load(); }
+    catch (err) { toast(err.message, "error"); }
+  }
+
+  const importInput = useRef(null);
+  const [importing, setImporting] = useState(false);
+  async function doImport(e) {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!confirm(`Replace everything here with ${file.name}? The queue, users and uploaded files on this install are deleted, and you log in again with an account from the backup.`)) return;
+    setImporting(true);
+    try {
+      toast(restoredMessage(await importBackup(file)));
+      setTimeout(() => location.reload(), 2000);
+    } catch (err) { toast(err.message, "error"); setImporting(false); }
+  }
+
+  const statusChip = e => ({
+    running: <Chip label="Exporting" color={C.teal} bg={C.tealLight}/>,
+    ready:   <Chip label="Ready" color={C.teal} bg={C.tealLight}/>,
+    failed:  <Chip label="Failed" color={C.error} bg={C.errorBg}/>,
+    expired: <Chip label="Expired" color={C.textMuted} bg={C.bg}/>,
+    deleted: <Chip label="Deleted" color={C.textMuted} bg={C.bg}/>,
+  }[e.status]);
+  const detail = e => {
+    if (e.status === "running")
+      return e.files_total ? `Zipping ${e.files_done} of ${e.files_total} files…` : "Starting…";
+    if (e.status === "ready") return `${fmt_size(e.size)} · expires ${fmt_date(e.expires_at)}`;
+    if (e.status === "failed") return e.error || "Failed";
+    if (e.status === "expired") return "Zip removed after " + retention + " days";
+    return "Zip deleted";
+  };
+
+  return (
+    <section>
+      <SectionTitle>Backup</SectionTitle>
+      <p style={{fontSize:12,color:C.textMuted,marginBottom:10,lineHeight:1.45}}>
+        Export zips the queue, users and uploaded files on the server. Download it from the list when it's ready, and import it on another install to move there, such as the Home Assistant add-on. Zips are deleted after {retention} days. Importing replaces everything on this install.
+      </p>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+        <Btn size="sm" variant="primary" loading={starting} disabled={running} onClick={start}
+             title={running ? "An export is already running" : undefined}>Export backup</Btn>
+        <Btn size="sm" loading={importing} onClick={() => importInput.current.click()}>Import backup…</Btn>
+        <input ref={importInput} type="file" accept=".zip,application/zip" onChange={doImport} style={{display:"none"}}/>
+      </div>
+      {exports && exports.length > 0 && (
+        <div style={{marginTop:12,display:"flex",flexDirection:"column"}}>
+          {exports.map(e => (
+            <div key={e.id} style={{padding:"8px 0",borderTop:`1px solid ${C.border}`,display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+              <div style={{flex:"1 1 220px",minWidth:0}}>
+                <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+                  <span style={{fontSize:13,color:C.textPri,fontWeight:500}}>{fmt_date(e.created_at)}</span>
+                  {statusChip(e)}
+                  {e.created_by && <span style={{fontSize:12,color:C.textMuted}}>by {e.created_by}</span>}
+                </div>
+                <div style={{fontSize:12,color:e.status==="failed"?C.error:C.textMuted,marginTop:2}}>{detail(e)}</div>
+              </div>
+              {e.status === "ready" && (
+                <div style={{display:"flex",gap:4}}>
+                  <a href={`${API}/admin/exports/${e.id}/download`} download={e.filename} className="ripple" style={{
+                    background:C.teal,color:"#fff",borderRadius:6,padding:"6px 12px",fontSize:13,fontWeight:500,textDecoration:"none",
+                  }}>Download</a>
+                  <Btn size="sm" variant="ghost" onClick={() => remove(e)}>Delete</Btn>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function AdminModal({ me, onClose, toast }) {
+  const C = useC();
+  const [settingsState, setSettingsState] = useState(null);
+  const [users, setUsers] = useState([]);
+  const [resetFor, setResetFor] = useState(null);
+  const [resetPw, setResetPw] = useState("");
+  const [permsFor, setPermsFor] = useState(null);
+  // The user whose permissions are being saved. Their checkboxes wait for the
+  // reload, so a second click can't send a list built from stale data.
+  const [savingFor, setSavingFor] = useState(null);
+  const [allPerms, setAllPerms] = useState([]);
+
+  const load = useCallback(async () => {
+    try {
+      const [s, u, p] = await Promise.all([api("/admin/settings"), api("/admin/users"), api("/admin/permissions")]);
+      setSettingsState(s); setUsers(u.users); setAllPerms(p.permissions);
+    } catch (e) { toast(e.message, "error"); }
+  }, [toast]);
+  useEffect(() => { load(); }, [load]);
+
+  async function toggleSignups() {
+    try { setSettingsState(await api("/admin/settings", {method:"PUT", body:{allow_signups:!settingsState.allow_signups}})); }
+    catch (e) { toast(e.message, "error"); }
+  }
+  async function patch(u, body, msg) {
+    try { await api(`/admin/users/${u.id}`, {method:"PATCH", body}); toast(msg); await load(); return true; }
+    catch (e) { toast(e.message, "error"); return false; }
+  }
+  async function togglePermission(u, name) {
+    const has = u.permissions.includes(name);
+    const permissions = has ? u.permissions.filter(p => p !== name) : [...u.permissions, name];
+    const label = allPerms.find(p => p.name === name)?.description.toLowerCase() || name;
+    setSavingFor(u.id);
+    try { await patch(u, {permissions}, has ? `${u.username} can no longer ${label}` : `${u.username} can now ${label}`); }
+    finally { setSavingFor(null); }
+  }
+  async function remove(u) {
+    if (!confirm(`Delete ${u.username}? Their queued prints are removed. Prints already sent stay in the history.`)) return;
+    try { await api(`/admin/users/${u.id}`, {method:"DELETE"}); toast(`Deleted ${u.username}`); await load(); }
+    catch (e) { toast(e.message, "error"); }
+  }
+
+  const on = settingsState?.allow_signups;
+  return (
+    <Modal title="Admin" maxWidth={620} onClose={onClose}>
+      <div style={{padding:"16px 20px",display:"flex",flexDirection:"column",gap:22}}>
+        <section>
+          <SectionTitle>Registration</SectionTitle>
+          <div style={{display:"flex",alignItems:"center",gap:12}}>
+            <div style={{flex:1}}>
+              <div style={{fontSize:14,color:C.textPri,fontWeight:500}}>Allow signups</div>
+              <div style={{fontSize:12,color:C.textMuted,marginTop:2}}>
+                {on ? "Anyone who can reach this page can create an account." : "Nobody new can create an account. Turn this on while someone signs up, then off again."}
+              </div>
+            </div>
+            <button role="switch" aria-checked={!!on} aria-label="Allow signups" onClick={toggleSignups}
+                    disabled={!settingsState} style={{
+              width:44,height:24,borderRadius:99,border:"none",cursor:"pointer",position:"relative",flexShrink:0,
+              background:on ? C.teal : C.border, transition:"background 0.15s",
+            }}>
+              <span style={{position:"absolute",top:3,left:on?23:3,width:18,height:18,borderRadius:"50%",background:"#fff",transition:"left 0.15s",boxShadow:"0 1px 3px rgba(0,0,0,0.3)"}}/>
+            </button>
+          </div>
+        </section>
+
+        <section>
+          <SectionTitle>Users</SectionTitle>
+          <div style={{display:"flex",flexDirection:"column"}}>
+            {users.map(u => {
+              const self = u.id === me.id;
+              return (
+                <div key={u.id} style={{padding:"10px 0",borderBottom:`1px solid ${C.border}`}}>
+                  <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+                    <span style={{fontSize:14,fontWeight:500,color:u.disabled?C.textMuted:C.textPri}}>{u.username}</span>
+                    {self && <span style={{fontSize:11,color:C.textMuted}}>(you)</span>}
+                    {u.is_admin && <Chip label="Admin" color={C.teal} bg={C.tealLight}/>}
+                    {u.disabled && <Chip label="Disabled" color={C.error} bg={C.errorBg}/>}
+                    {!u.is_admin && u.permissions.length > 0 && (
+                      <Chip label={u.permissions.length === 1 ? "1 permission" : `${u.permissions.length} permissions`} color={C.textSec} bg={C.bg}/>
+                    )}
+                    {!u.is_admin && u.upload_limit >= 0 && (
+                      <Chip label={`Limit ${u.upload_limit}`} color={C.textSec} bg={C.bg}/>
+                    )}
+                    <span style={{fontSize:12,color:C.textMuted}}>{u.queued_count} queued</span>
+                    <div style={{marginLeft:"auto",display:"flex",gap:4,flexWrap:"wrap"}}>
+                      {!self && <Btn size="sm" variant="ghost" onClick={() => patch(u, {is_admin:!u.is_admin}, u.is_admin ? `${u.username} is no longer an admin` : `${u.username} is now an admin`)}>
+                        {u.is_admin ? "Remove admin" : "Make admin"}</Btn>}
+                      {!u.is_admin && <Btn size="sm" variant="ghost" aria-expanded={permsFor === u.id} onClick={() => setPermsFor(permsFor === u.id ? null : u.id)}>Permissions</Btn>}
+                      {!self && <Btn size="sm" variant="ghost" onClick={() => { setResetFor(resetFor === u.id ? null : u.id); setResetPw(""); }}>Reset password</Btn>}
+                      {!self && <Btn size="sm" variant="ghost" onClick={() => patch(u, {disabled:!u.disabled}, u.disabled ? `${u.username} enabled` : `${u.username} disabled`)}>
+                        {u.disabled ? "Enable" : "Disable"}</Btn>}
+                      {!self && <Btn size="sm" variant="danger" onClick={() => remove(u)}>Delete</Btn>}
+                    </div>
+                  </div>
+                  {permsFor === u.id && !u.is_admin && (
+                    <div style={{marginTop:8,padding:"8px 12px",background:C.bg,border:`1px solid ${C.border}`,borderRadius:8}}>
+                      <div style={{fontSize:12,color:C.textMuted,marginBottom:4}}>On top of managing their own prints, {u.username} can:</div>
+                      {allPerms.map(p => (
+                        <label key={p.name} style={{display:"flex",alignItems:"center",gap:10,padding:"7px 0",fontSize:13,color:C.textPri,cursor:"pointer"}}>
+                          <input type="checkbox" checked={u.permissions.includes(p.name)} onChange={() => togglePermission(u, p.name)}
+                                 disabled={savingFor === u.id}
+                                 style={{width:18,height:18,accentColor:C.teal,flexShrink:0,margin:0}}/>
+                          {p.description}
+                        </label>
+                      ))}
+                      <UploadLimit u={u} onSave={limit => patch(u, {upload_limit:limit},
+                        limit < 0 ? `${u.username} can queue any number of jobs` : `${u.username} can queue up to ${limit} job${limit === 1 ? "" : "s"} at once`)}/>
+                      <div style={{fontSize:12,color:C.textMuted,marginTop:4}}>They can always watch the camera and switch the light during their own prints.</div>
+                    </div>
+                  )}
+                  {resetFor === u.id && (
+                    <form onSubmit={async e => { e.preventDefault(); if (await patch(u, {password:resetPw}, `Password reset for ${u.username}`)) setResetFor(null); }}
+                          style={{display:"flex",gap:8,marginTop:8}}>
+                      <input type="password" placeholder="New password (8+ characters)" value={resetPw} autoComplete="new-password"
+                             onChange={e=>setResetPw(e.target.value)} style={{...inputStyle(C),flex:1}}/>
+                      <Btn size="sm" variant="primary" disabled={resetPw.length < 8}
+                           onClick={async () => { if (await patch(u, {password:resetPw}, `Password reset for ${u.username}`)) setResetFor(null); }}>Set</Btn>
+                    </form>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <p style={{fontSize:12,color:C.textMuted,marginTop:8}}>Admins can do everything. Give a user extra powers with Permissions. Change your own password from your account.</p>
+        </section>
+
+        <BackupSection toast={toast}/>
+      </div>
+    </Modal>
+  );
+}
+
+// ── App ───────────────────────────────────────────────────────────────────────
+function App({ me, dark, toggleDark, onLogout }) {
+  const C = makepalette(dark);
+  // What this user may do comes from the server (access.capabilities).
+  // Refreshed with every status poll, so an admin's change shows up here.
+  const [liveCan, setLiveCan] = useState(null);
+  const can = liveCan || me.can;
+  const [showAccount, setShowAccount] = useState(false);
+  const [showAdmin,   setShowAdmin]   = useState(false);
   const [status,        setStatus]        = useState(null);
   const [jobs,          setJobs]          = useState([]);
   const [toasts,        setToasts]        = useState([]);
@@ -1211,12 +1844,13 @@ function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [sr,jr] = await Promise.all([
-        fetch(`${API}/queue/status`),
-        fetch(`${API}/queue?include_deleted=true`),
+      const [st,jb] = await Promise.all([
+        api("/queue/status"),
+        api("/queue?include_deleted=true"),
       ]);
-      setStatus(await sr.json());
-      setJobs((await jr.json()).jobs||[]);
+      setStatus(st);
+      if (st?.can) setLiveCan(st.can);
+      setJobs(jb.jobs||[]);
     } catch {
       setStatus(s=>s?{...s,printer:{state:"offline"}}:null);
     } finally {
@@ -1229,9 +1863,7 @@ function App() {
   async function action(name, url, method="POST", successMsg) {
     setLoadingAction(name);
     try {
-      const r = await fetch(`${API}${url}`,{method});
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.detail||"Failed");
+      const d = await api(url,{method});
       toast(successMsg?successMsg(d):"Done");
       await refresh();
     } catch(e) { toast(e.message,"error"); }
@@ -1242,43 +1874,30 @@ function App() {
   const clearQueue = () => action("clear", "/queue/clear",   "POST", d=>`Cleared ${d.cleared} job${d.cleared!==1?"s":""}`);
   const purge      = () => action("purge", "/queue/cleanup", "POST", d=>`Purged ${d.purged_rows} rows, ${d.removed_files.length} files`);
   async function deleteJob(id) {
-    try { await fetch(`${API}/queue/${id}`,{method:"DELETE"}); await refresh(); }
+    try { await api(`/queue/${id}`,{method:"DELETE"}); await refresh(); }
     catch(e) { toast(e.message,"error"); }
   }
   async function requeueJob(id) {
     try {
-      const r = await fetch(`${API}/queue/${id}/requeue`,{method:"POST"});
-      if (!r.ok) throw new Error((await r.json()).detail||"Failed");
+      await api(`/queue/${id}/requeue`,{method:"POST"});
       toast("Job requeued"); await refresh();
     } catch(e) { toast(e.message,"error"); }
   }
   async function sendSpecific(id) {
     try {
-      const r = await fetch(`${API}/queue/${id}/send`,{method:"POST"});
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.detail||"Failed");
+      const d = await api(`/queue/${id}/send`,{method:"POST"});
       toast(`Sent: ${d.job?.filename}`); await refresh();
     } catch(e) { toast(e.message,"error"); }
   }
   async function changeMappings(id, mappings) {
     try {
-      const r = await fetch(`${API}/queue/${id}/mappings`,{
-        method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({material_mappings:mappings}),
-      });
-      if (!r.ok) throw new Error((await r.json()).detail||"Failed");
+      await api(`/queue/${id}/mappings`,{method:"POST",body:{material_mappings:mappings}});
       toast("Filament mappings updated"); await refresh();
     } catch(e) { toast(e.message,"error"); }
   }
   async function controlPrinter(cmd, args) {
     try {
-      const r = await fetch(`${API}/printer/control`,{
-        method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({cmd,args}),
-      });
-      const d = await r.json();
+      const d = await api("/printer/control",{method:"POST",body:{cmd,args}});
       if (d.code!==0) throw new Error(d.message||"Command failed");
       await refresh();
     } catch(e) { toast(e.message,"error"); }
@@ -1330,17 +1949,20 @@ function App() {
         </div>
         <div style={{display:"flex",alignItems:"center",gap:6}}>
           <span style={{fontSize:12,opacity:0.5,marginRight:4}}>{jobs.length} job{jobs.length!==1?"s":""}</span>
-          <Btn onClick={sendNext} disabled={!hasActive} loading={loadingAction==="next"}
+          {can.send_next && (
+          <Btn onClick={sendNext} disabled={!nextId} loading={loadingAction==="next"}
                variant="primary" size="sm">
             <span className="sm-show">Send Next</span>
             <span className="sm-hide">Send</span>
           </Btn>
+          )}
           <Btn onClick={clearQueue} disabled={!hasActive} loading={loadingAction==="clear"}
-               variant="ghost" size="sm" title="Clear queue">
+               variant="ghost" size="sm" title="Clear your queued jobs">
             <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12"/>
             </svg>
             <span className="sm-show">Clear</span>          </Btn>
+          {can.purge && (
           <Btn onClick={purge} loading={loadingAction==="purge"}
                variant="ghost" size="sm" title="Purge deleted jobs and files">
             <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1349,6 +1971,28 @@ function App() {
             </svg>
             <span className="sm-show">Purge</span>
           </Btn>
+          )}
+          {can.manage_users && (
+            <button onClick={() => setShowAdmin(true)} title="Admin: users and signups" aria-label="Admin"
+                    className="ripple" style={{
+              background:"none",border:"none",cursor:"pointer",
+              color:"rgba(255,255,255,0.7)",padding:"6px",borderRadius:20,display:"flex",alignItems:"center",
+            }}>
+              <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"/>
+              </svg>
+            </button>
+          )}
+          <button onClick={() => setShowAccount(true)} title={`Signed in as ${me.username}`} aria-label="Your account"
+                  className="ripple" style={{
+            background:"rgba(255,255,255,0.12)",border:"none",cursor:"pointer",
+            color:"#fff",padding:"4px 10px 4px 6px",borderRadius:99,display:"flex",alignItems:"center",gap:6,fontSize:12,fontWeight:500,
+          }}>
+            <span style={{width:22,height:22,borderRadius:"50%",background:C.teal,display:"inline-flex",alignItems:"center",justifyContent:"center",fontSize:11,textTransform:"uppercase"}}>
+              {me.username.slice(0,1)}
+            </span>
+            <span className="sm-show">{me.username}</span>
+          </button>
           {/* Dark mode toggle */}
           <button onClick={toggleDark} title={dark ? "Switch to light mode" : "Switch to dark mode"}
                   className="ripple" style={{
@@ -1372,7 +2016,7 @@ function App() {
 
       <main style={{maxWidth:1184,margin:"0 auto",padding:"24px",display:"flex",flexDirection:"column",gap:20}}>
 
-        <PrinterPanel printer={status?.printer} loading={loadingStatus} onControl={controlPrinter} onRefresh={refresh}/>
+        <PrinterPanel printer={status?.printer} loading={loadingStatus} onControl={controlPrinter} onRefresh={refresh} canTemperature={can.set_temperature} canFilament={can.change_filament}/>
 
         {/* Stats strip */}
         <div style={{display:"grid",gridTemplateColumns:"repeat(2,1fr)",gap:8}} className="stats-grid">
@@ -1410,13 +2054,10 @@ function App() {
           liveSlots={status?.printer?.slot_infos||[]}
           onDelete={deleteJob} onRequeue={requeueJob}
           onSend={sendSpecific} onChangeMappings={changeMappings}
+          showOwner={can.see_all_jobs}
           onReorder={async (orderedIds) => {
             try {
-              await fetch(`${API}/queue/reorder`,{
-                method:"POST",
-                headers:{"Content-Type":"application/json"},
-                body:JSON.stringify({order:orderedIds}),
-              });
+              await api("/queue/reorder",{method:"POST",body:{order:orderedIds}});
               await refresh();
             } catch(e) { toast(e.message,"error"); }
           }}
@@ -1424,6 +2065,8 @@ function App() {
       </main>
 
       <Toast toasts={toasts}/>
+      {showAccount && <AccountModal me={me} onClose={() => setShowAccount(false)} onLogout={onLogout} toast={toast}/>}
+      {showAdmin && can.manage_users && <AdminModal me={me} onClose={() => setShowAdmin(false)} toast={toast}/>}
 
       <style>{`
         @keyframes spin { to { transform: rotate(360deg); } }
@@ -1452,8 +2095,48 @@ function App() {
   );
 }
 
+// ── Root: setup / login, then the app ─────────────────────────────────────────
+function Root() {
+  const [dark, setDark] = useState(() => {
+    try { return localStorage.getItem("pq-dark") === "1"; } catch { return false; }
+  });
+  function toggleDark() {
+    setDark(v => {
+      const next = !v;
+      try { localStorage.setItem("pq-dark", next ? "1" : "0"); } catch {}
+      return next;
+    });
+  }
+  const [state, setState] = useState(null);
+  const [error, setError] = useState(false);
+  const load = useCallback(() => {
+    api("/auth/state").then(s => { setState(s); setError(false); }).catch(() => setError(true));
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => { onSessionLost = load; return () => { onSessionLost = () => {}; }; }, [load]);
+
+  async function logout() {
+    try { await api("/auth/logout", {method:"POST"}); } catch {}
+    load();
+  }
+
+  const C = makepalette(dark);
+  let body;
+  if (!state) {
+    body = <div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",color:C.textMuted,fontSize:14}}>
+      {error ? <span>Can't reach the server. <button onClick={load} style={{color:C.teal,background:"none",border:"none",cursor:"pointer"}}>Retry</button></span> : "Loading…"}
+    </div>;
+  } else if (!state.user) {
+    body = <AuthScreen key={state.needs_setup ? "setup" : "login"} state={state}
+                       onAuthed={user => setState(s => ({...s, needs_setup:false, user}))}/>;
+  } else {
+    body = <App key={state.user.id} me={state.user} dark={dark} toggleDark={toggleDark} onLogout={logout}/>;
+  }
+  return <ThemeCtx.Provider value={C}>{body}</ThemeCtx.Provider>;
+}
+
 const root = ReactDOM.createRoot(document.getElementById("root"));
-root.render(<App/>);
+root.render(<Root/>);
 </script>
 </body>
 </html>
