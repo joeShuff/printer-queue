@@ -126,3 +126,87 @@ def test_permissions_column_added_to_existing_database(data_dir, admin_client):
     users_db.migrate(sqlite3.connect(settings.DB_PATH))
     user = users_db.get_user(admin_client.user["id"])
     assert user["permissions"] == []
+
+
+LIGHT_ON = {"cmd": "lightControl_cmd", "args": {"status": "open"}}
+
+
+def test_see_other_prints(admin_client, user_client, printer):
+    _printing(add_job(admin_client.user["id"], "secret.gcode.3mf"), printer)
+    p = user_client.get("/queue/status").json()["printer"]
+    assert p["print_hidden"] is True and "owner" not in p
+
+    _grant(admin_client, user_client, "see_other_prints")
+    p = user_client.get("/queue/status").json()["printer"]
+    assert p["file"] == "secret.gcode.3mf" and p["owner"] == "admin"
+    assert p["print_hidden"] is False and p["is_own_print"] is False
+    assert user_client.get("/printer/thumbnail").status_code != 403
+
+
+def test_camera_and_light(admin_client, user_client, printer, monkeypatch):
+    _printing(add_job(admin_client.user["id"]), printer)
+    assert user_client.get("/printer/stream").status_code == 403
+    assert user_client.post("/printer/control", json=LIGHT_ON).status_code == 403
+
+    _grant(admin_client, user_client, "view_camera", "light")
+    p = user_client.get("/queue/status").json()["printer"]
+    assert p["has_camera"] is True and p["can_light"] is True
+    assert user_client.post("/printer/control", json=LIGHT_ON).status_code == 200
+    # Past the permission check; stop before opening a real stream.
+    from fastapi import HTTPException
+    from app import main
+
+    def no_relay():
+        raise HTTPException(status_code=418)
+    monkeypatch.setattr(main, "_ensure_relay_running", no_relay)
+    assert user_client.get("/printer/stream").status_code == 418
+
+
+def test_slicer_detail_hides_camera_url(admin_client, user_client, printer):
+    _printing(add_job(admin_client.user["id"]), printer)
+    code = user_client.get("/auth/me").json()["slicer_code"]
+    body = {"serialNumber": settings.PRINTER_SERIAL, "checkCode": code}
+    assert make_client().post("/detail", json=body).json()["detail"]["cameraStreamUrl"] == ""
+    _grant(admin_client, user_client, "view_camera")
+    assert make_client().post("/detail", json=body).json()["detail"]["cameraStreamUrl"] == "http://printer/cam"
+
+
+def _upload(code, name):
+    return make_client().post(
+        "/uploadGcode",
+        headers={"serialnumber": settings.PRINTER_SERIAL, "checkcode": code},
+        files={"gcodeFile": (name, b"G1 X0", "application/octet-stream")},
+    ).json()
+
+
+def test_upload_limit(admin_client, user_client):
+    uid = user_client.user["id"]
+    assert user_client.get("/auth/me").json()["upload_limit"] == -1
+    r = admin_client.patch(f"/admin/users/{uid}", json={"upload_limit": 1})
+    assert r.json()["user"]["upload_limit"] == 1
+    code = user_client.get("/auth/me").json()["slicer_code"]
+
+    assert _upload(code, "a.gcode.3mf")["code"] == 0
+    refused = _upload(code, "b.gcode.3mf")
+    assert refused["code"] == 1 and "limit" in refused["message"].lower()
+    assert len(user_client.get("/queue").json()["jobs"]) == 1
+
+    admin_client.patch(f"/admin/users/{uid}", json={"upload_limit": -1})
+    assert _upload(code, "b.gcode.3mf")["code"] == 0
+    assert admin_client.patch(f"/admin/users/{uid}", json={"upload_limit": -2}).status_code == 422
+
+
+def test_admins_have_no_upload_limit(admin_client):
+    users_db.update_user(admin_client.user["id"], upload_limit=0)
+    assert _upload(settings.PRINTER_CHECK_CODE, "x.gcode.3mf")["code"] == 0
+
+
+def test_users_always_see_their_own_history(admin_client, user_client):
+    sent = add_job(user_client.user["id"], "sent.gcode.3mf")
+    removed = add_job(user_client.user["id"], "removed.gcode.3mf")
+    add_job(admin_client.user["id"], "not-mine.gcode.3mf")
+    from app import db
+    db.set_status(sent["id"], "sent")
+    user_client.delete(f"/queue/{removed['id']}")
+    jobs = {j["filename"]: j["status"] for j in user_client.get("/queue?include_deleted=true").json()["jobs"]}
+    assert jobs == {"sent.gcode.3mf": "sent", "removed.gcode.3mf": "deleted"}

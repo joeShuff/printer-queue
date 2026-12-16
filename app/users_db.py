@@ -24,6 +24,7 @@ def migrate(conn: sqlite3.Connection) -> None:
             slicer_code   TEXT    NOT NULL UNIQUE,
             disabled      INTEGER NOT NULL DEFAULT 0,
             permissions   TEXT    NOT NULL DEFAULT '',
+            upload_limit  INTEGER NOT NULL DEFAULT -1,
             created_at    REAL    NOT NULL
         );
         CREATE TABLE IF NOT EXISTS sessions (
@@ -47,12 +48,17 @@ def migrate(conn: sqlite3.Connection) -> None:
         """
     )
     user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
-    if "permissions" not in user_cols:
-        try:
-            # Comma-separated names from access.PERMISSIONS, granted by an admin.
-            conn.execute("ALTER TABLE users ADD COLUMN permissions TEXT NOT NULL DEFAULT ''")
-        except sqlite3.OperationalError:
-            pass  # the other add-on process got there first
+    for col, ddl in (
+        # Comma-separated names from access.PERMISSIONS, granted by an admin.
+        ("permissions", "permissions TEXT NOT NULL DEFAULT ''"),
+        # Most queued jobs a user may have at once; -1 is unlimited.
+        ("upload_limit", "upload_limit INTEGER NOT NULL DEFAULT -1"),
+    ):
+        if col not in user_cols:
+            try:
+                conn.execute(f"ALTER TABLE users ADD COLUMN {ddl}")
+            except sqlite3.OperationalError:
+                pass  # the other add-on process got there first
     cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
     if "owner_id" not in cols:
         try:
@@ -163,8 +169,8 @@ def count_active_admins() -> int:
 
 
 def update_user(user_id: int, **fields: Any) -> None:
-    """Update any of: password_hash, is_admin, disabled, slicer_code, permissions (a list)."""
-    unknown = set(fields) - {"password_hash", "is_admin", "disabled", "slicer_code", "permissions"}
+    """Update any of: password_hash, is_admin, disabled, slicer_code, permissions (a list), upload_limit."""
+    unknown = set(fields) - {"password_hash", "is_admin", "disabled", "slicer_code", "permissions", "upload_limit"}
     if unknown:
         raise ValueError(f"update_user: unknown fields {sorted(unknown)}")
     sets = dict(fields)

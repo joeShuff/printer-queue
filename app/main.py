@@ -97,7 +97,7 @@ TAGS = [
 
 from .threemf import extract_meta, extract_thumbnail
 from . import access, auth, db, printer_link, users_db
-from .access import owned_job, queue_scope, require_print_owner, who
+from .access import owned_job, queue_scope, who
 from .accounts import router as accounts_router
 from .auth import current_user, require_admin, require_permission
 from .filament_colours import AD5X_PALETTE, snap_to_ad5x_palette
@@ -183,10 +183,12 @@ async def detail(request: Request) -> JSONResponse:
         return JSONResponse(_AUTH_FAILED)
     result = await printer_link.proxy("/detail", _to_printer(body))
     info = result.get("detail")
-    if isinstance(info, dict) and not access.owns_current_print(slicer, info):
+    if isinstance(info, dict) and not access.may_see_print(slicer, info):
         # OrcaSlicer's device tab shows these; hide another user's print.
         info["printFileName"] = ""
         info["printFileThumbUrl"] = ""
+    if isinstance(info, dict) and not access.may_view_camera(slicer, info):
+        info["cameraStreamUrl"] = ""
     return JSONResponse(result)
 
 
@@ -235,6 +237,9 @@ async def upload_gcode(request: Request) -> JSONResponse:
     uploader = access.slicer_identity(serial, check_code)
     if not uploader:
         return JSONResponse(_AUTH_FAILED)
+    if access.upload_limit_reached(uploader):
+        log.info("Upload refused: user %s already has %d queued jobs", uploader.id, uploader.upload_limit)
+        return JSONResponse({"code": 1, "message": f"Queue limit reached: you can have {uploader.upload_limit} jobs waiting at once"})
 
     # -- Read the raw body as-is --
     raw_body = await request.body()
@@ -572,11 +577,13 @@ async def camera_stream(request: Request) -> StreamingResponse:
     connected clients.
 
     Compatible with browsers (`<img src="/printer/stream">`), VLC, and
-    applications like PrinterGuard. Every logged-in user can watch it. Apps
-    that can't log in can pass an API token: `/printer/stream?token=pq_...`.
+    applications like PrinterGuard. Users can watch it during their own
+    prints, or always if an admin granted `view_camera`. Apps that can't log
+    in can pass an API token: `/printer/stream?token=pq_...`.
     """
     if not settings.PRINTER_IP:
         raise HTTPException(status_code=503, detail="Printer not configured")
+    await access.require_camera(current_user(request))
 
     q: asyncio.Queue = asyncio.Queue(maxsize=60)
     _stream_clients.add(q)
@@ -616,11 +623,11 @@ async def printer_thumbnail(user: dict = Depends(current_user)) -> Response:
     is served over HTTPS (mixed content). This endpoint fetches it server-side
     and re-serves it over the same HTTPS connection as the UI.
 
-    Only the print's owner and admins can see it.
+    Only the print's owner, admins and users granted `see_other_prints` can see it.
     """
     if not settings.PRINTER_IP:
         raise HTTPException(status_code=404, detail="Printer not configured")
-    await require_print_owner(user)
+    await access.require_see_print(user)
     url = f"http://{settings.PRINTER_IP}:8898/getThum"
     timeout = aiohttp.ClientTimeout(total=10)
     try:
@@ -673,9 +680,9 @@ async def printer_control(body: ControlRequest, user: dict = Depends(current_use
     | `lightControl_cmd` | `{"status": "open"}` | Turn light on |
     | `lightControl_cmd` | `{"status": "close"}` | Turn light off |
 
-    Anyone can switch the light. Other commands are for the current print's
-    owner and admins, and for users an admin has granted `clear_bed`
-    (confirm bed is empty) or `control_prints` (pause, resume, cancel).
+    These are for the current print's owner and admins, and for users an
+    admin has granted `light`, `clear_bed` (confirm bed is empty) or
+    `control_prints` (pause, resume, cancel).
     """
     if not await access.may_send_command(who(user), body.cmd, body.args):
         raise HTTPException(status_code=403, detail="You don't have permission to do that")
@@ -905,14 +912,18 @@ async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
                 "slot_infos":         detail.get("matlStationInfo", {}).get("slotInfos", []),
             }
             current = access.current_print_job(detail)
-            own = access.owns_current_print(who(user), detail)
+            w = who(user)
+            own = access.owns_current_print(w, detail)
             printer_state["is_own_print"] = own
-            printer_state["can_control_print"] = access.may_control_print(who(user), detail)
-            printer_state["can_clear_bed"] = own or who(user).may(access.CLEAR_BED)
+            printer_state["can_control_print"] = access.may_control_print(w, detail)
+            printer_state["can_clear_bed"] = own or w.may(access.CLEAR_BED)
+            printer_state["can_light"] = access.may_switch_light(w, detail)
+            printer_state["has_camera"] = printer_state["has_camera"] and access.may_view_camera(w, detail)
             printer_state["current_job_id"] = current["id"] if current and own else None
-            if user["is_admin"] and current:
+            if current and w.may(access.SEE_OTHER_PRINTS):
                 printer_state["owner"] = current.get("owner_username")
-            if not own and printer_state["file"]:
+            printer_state["print_hidden"] = bool(printer_state["file"]) and not access.may_see_print(w, detail)
+            if printer_state["print_hidden"]:
                 printer_state["file"] = "Another user's print"
                 printer_state["thumb_url"] = ""
         except HTTPException:

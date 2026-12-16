@@ -536,7 +536,7 @@ function PrinterPanel({
   const paused   = state?.toLowerCase() === "pause" || state?.toLowerCase() === "paused";
   const active   = printing || paused;
   // Someone else's print: name and thumbnail are hidden by the server.
-  const othersPrint = printer?.is_own_print === false && !!printer?.file;
+  const othersPrint = !!printer?.print_hidden;
   const canControl  = printer?.can_control_print !== false;
   const canClearBed = printer?.can_clear_bed !== false;
 
@@ -765,6 +765,8 @@ function PrinterPanel({
               <Btn onClick={() => setShowFilament(true)} variant="default" size="sm">Filament</Btn>
             )}
             <Btn onClick={() => onControl("lightControl_cmd",{status:printer?.light==="open"?"close":"open"})}
+                 disabled={printer?.can_light === false}
+                 title={printer?.can_light === false ? "You can switch the light during your own prints" : undefined}
                  variant="default" size="sm">
               Light · {printer?.light==="open" ? "On" : "Off"}
             </Btn>
@@ -1519,6 +1521,25 @@ function AccountModal({ me, onClose, onLogout, toast }) {
 }
 
 // ── Admin modal ───────────────────────────────────────────────────────────────
+// Most jobs a user may have queued at once. Empty means unlimited (-1 on the server).
+function UploadLimit({ u, onSave }) {
+  const C = useC();
+  const [draft, setDraft] = useState(u.upload_limit >= 0 ? String(u.upload_limit) : "");
+  useEffect(() => { setDraft(u.upload_limit >= 0 ? String(u.upload_limit) : ""); }, [u.upload_limit]);
+  const value = draft.trim() === "" ? -1 : Number(draft);
+  const valid = Number.isInteger(value) && value >= -1;
+  const changed = valid && value !== u.upload_limit;
+  return (
+    <form onSubmit={e => { e.preventDefault(); if (changed) onSave(value); }}
+          style={{display:"flex",alignItems:"center",gap:10,padding:"8px 0 4px",borderTop:`1px solid ${C.border}`,marginTop:4,flexWrap:"wrap"}}>
+      <label htmlFor={`limit-${u.id}`} style={{fontSize:13,color:C.textPri,flex:"1 1 180px"}}>Most jobs queued at once</label>
+      <input id={`limit-${u.id}`} type="number" min="0" step="1" inputMode="numeric" placeholder="Unlimited"
+             value={draft} onChange={e => setDraft(e.target.value)} style={{...inputStyle(C),width:110}}/>
+      <Btn size="sm" variant="primary" disabled={!changed} onClick={() => onSave(value)}>Save</Btn>
+    </form>
+  );
+}
+
 function AdminModal({ me, onClose, toast }) {
   const C = useC();
   const [settingsState, setSettingsState] = useState(null);
@@ -1594,6 +1615,9 @@ function AdminModal({ me, onClose, toast }) {
                     {!u.is_admin && u.permissions.length > 0 && (
                       <Chip label={u.permissions.length === 1 ? "1 permission" : `${u.permissions.length} permissions`} color={C.textSec} bg={C.bg}/>
                     )}
+                    {!u.is_admin && u.upload_limit >= 0 && (
+                      <Chip label={`Limit ${u.upload_limit}`} color={C.textSec} bg={C.bg}/>
+                    )}
                     <span style={{fontSize:12,color:C.textMuted}}>{u.queued_count} queued</span>
                     <div style={{marginLeft:"auto",display:"flex",gap:4,flexWrap:"wrap"}}>
                       {!self && <Btn size="sm" variant="ghost" onClick={() => patch(u, {is_admin:!u.is_admin}, u.is_admin ? `${u.username} is no longer an admin` : `${u.username} is now an admin`)}>
@@ -1615,6 +1639,9 @@ function AdminModal({ me, onClose, toast }) {
                           {p.description}
                         </label>
                       ))}
+                      <UploadLimit u={u} onSave={limit => patch(u, {upload_limit:limit},
+                        limit < 0 ? `${u.username} can queue any number of jobs` : `${u.username} can queue up to ${limit} job${limit === 1 ? "" : "s"} at once`)}/>
+                      <div style={{fontSize:12,color:C.textMuted,marginTop:4}}>They can always watch the camera and switch the light during their own prints.</div>
                     </div>
                   )}
                   {resetFor === u.id && (

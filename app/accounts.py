@@ -36,6 +36,8 @@ class UserUpdate(BaseModel):
     password: str | None = None
     permissions: list[str] | None = Field(None, example=["clear_bed", "change_filament"],
                                           description="Replaces the user's granted permissions (see /admin/permissions)")
+    upload_limit: int | None = Field(None, ge=-1, example=3,
+                                     description="Most jobs they can have queued at once; -1 is unlimited. Admins have no limit.")
 
 
 def signups_allowed() -> bool:
@@ -238,6 +240,8 @@ async def update_user(user_id: int, body: UserUpdate, admin: dict = Depends(requ
         changes["disabled"] = body.disabled
     if body.permissions is not None:
         changes["permissions"] = access.clean_permissions(body.permissions)
+    if body.upload_limit is not None:
+        changes["upload_limit"] = body.upload_limit
     if body.password is not None:
         auth.validate_password(body.password)
         changes["password_hash"] = auth.hash_password(body.password)
