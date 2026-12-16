@@ -158,8 +158,64 @@ def test_camera_and_light(admin_client, user_client, printer, monkeypatch):
 
     def no_relay():
         raise HTTPException(status_code=418)
+    monkeypatch.setattr(main, "_stream_clients", set())
     monkeypatch.setattr(main, "_ensure_relay_running", no_relay)
     assert user_client.get("/printer/stream").status_code == 418
+
+
+def _fake_relay(monkeypatch, before_frames=lambda: None):
+    """A camera relay that hands each viewer two frames, then ends."""
+    from app import main
+    clients = set()
+    monkeypatch.setattr(main, "_stream_clients", clients)
+    monkeypatch.setattr(main, "_CAMERA_RECHECK_SECONDS", 0)
+
+    def relay():
+        before_frames()
+        for q in clients:
+            for chunk in (b"frame1", b"frame2", None):
+                q.put_nowait(chunk)
+    monkeypatch.setattr(main, "_ensure_relay_running", relay)
+
+
+def test_open_stream_keeps_running_while_allowed(admin_client, user_client, printer, monkeypatch):
+    _printing(add_job(admin_client.user["id"]), printer)
+    _grant(admin_client, user_client, "view_camera")
+    _fake_relay(monkeypatch)
+    assert user_client.get("/printer/stream").content == b"frame1frame2"
+
+
+def test_open_stream_stops_when_camera_is_revoked(admin_client, user_client, printer, monkeypatch):
+    _printing(add_job(admin_client.user["id"]), printer)
+    _grant(admin_client, user_client, "view_camera")
+    _fake_relay(monkeypatch, lambda: users_db.update_user(user_client.user["id"], permissions=[]))
+    assert user_client.get("/printer/stream").content == b""
+
+
+def test_owners_raw_commands_follow_permissions(admin_client, user_client, printer):
+    """Owning the print doesn't let a user skip set_temperature or change_filament with raw commands."""
+    _printing(add_job(user_client.user["id"]), printer)
+    temp = {"cmd": "temperatureCtl_cmd", "args": {"platform": 110}}
+    ifs = {"cmd": "msConfig_cmd", "args": {"slot": 1}}
+    assert user_client.post("/printer/control", json=temp).status_code == 403
+    assert user_client.post("/printer/control", json=ifs).status_code == 403
+    _grant(admin_client, user_client, "set_temperature", "change_filament")
+    assert user_client.post("/printer/control", json=temp).status_code == 200
+    assert user_client.post("/printer/control", json=ifs).status_code == 200
+
+
+def test_malformed_slicer_command_is_refused_not_500(user_client, printer):
+    code = user_client.get("/auth/me").json()["slicer_code"]
+    body = {"serialNumber": settings.PRINTER_SERIAL, "checkCode": code,
+            "payload": {"cmd": "stateCtrl_cmd", "args": "setClearPlatform"}}
+    r = make_client().post("/control", json=body)
+    assert r.status_code == 200 and r.json()["code"] == 1
+
+
+def test_status_carries_live_capabilities(admin_client, user_client, printer):
+    assert user_client.get("/queue/status").json()["can"]["set_temperature"] is False
+    _grant(admin_client, user_client, "set_temperature")
+    assert user_client.get("/queue/status").json()["can"]["set_temperature"] is True
 
 
 def test_slicer_detail_hides_camera_url(admin_client, user_client, printer):
@@ -198,7 +254,21 @@ def test_upload_limit(admin_client, user_client):
 
 def test_admins_have_no_upload_limit(admin_client):
     users_db.update_user(admin_client.user["id"], upload_limit=0)
-    assert _upload(settings.PRINTER_CHECK_CODE, "x.gcode.3mf")["code"] == 0
+    own_code = admin_client.get("/auth/me").json()["slicer_code"]
+    assert _upload(own_code, "x.gcode.3mf")["code"] == 0
+
+
+def test_requeue_respects_upload_limit(admin_client, user_client):
+    from app import db
+    uid = user_client.user["id"]
+    old = add_job(uid, "old.gcode.3mf")
+    db.set_status(old["id"], "sent")
+    queued = add_job(uid, "queued.gcode.3mf")
+    admin_client.patch(f"/admin/users/{uid}", json={"upload_limit": 1})
+    r = user_client.post(f"/queue/{old['id']}/requeue")
+    assert r.status_code == 409 and "limit" in r.json()["detail"].lower()
+    # Requeueing a job that's already queued doesn't add one, so it's fine.
+    assert user_client.post(f"/queue/{queued['id']}/requeue").status_code == 200
 
 
 def test_users_always_see_their_own_history(admin_client, user_client):

@@ -33,7 +33,7 @@ Click the **Connect** button in the queue UI to see these values. Each user has 
 
 ## Users
 
-The first time you open the queue you create the admin account. Existing prints are given to the admin. Other people can create accounts while the admin has **Allow signups** turned on in the admin page. Each user sees only their own queue, and other users' prints show as "Another user's print" while the camera stays visible.
+The first time you open the queue you create the admin account. Existing prints are given to the admin. Other people can create accounts while the admin has **Allow signups** turned on in the admin page. Each user sees only their own queue. Other users' prints show as "Another user's print", and the camera and light are only available during your own print. An admin can grant more from **Permissions** on each user, and can cap how many jobs a user has queued at once.
 
 The queue has its own logins, separate from Home Assistant users, so you log in once inside the HA panel too.
 

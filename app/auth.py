@@ -22,7 +22,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from . import users_db
+from . import access, users_db
 from .config import settings
 
 SESSION_COOKIE = "pq_session"
@@ -222,8 +222,7 @@ def require_permission(permission: str):
     """FastAPI dependency: the user, if they're an admin or were granted this permission."""
     def dep(request: Request) -> dict[str, Any]:
         user = current_user(request)
-        if not (user["is_admin"] or permission in (user.get("permissions") or ())):
-            raise HTTPException(status_code=403, detail="You don't have permission to do that")
+        access.require(user, permission)
         return user
     return dep
 

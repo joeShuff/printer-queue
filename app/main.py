@@ -45,6 +45,7 @@ import asyncio
 import base64
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -183,12 +184,13 @@ async def detail(request: Request) -> JSONResponse:
         return JSONResponse(_AUTH_FAILED)
     result = await printer_link.proxy("/detail", _to_printer(body))
     info = result.get("detail")
-    if isinstance(info, dict) and not access.may_see_print(slicer, info):
-        # OrcaSlicer's device tab shows these; hide another user's print.
-        info["printFileName"] = ""
-        info["printFileThumbUrl"] = ""
-    if isinstance(info, dict) and not access.may_view_camera(slicer, info):
-        info["cameraStreamUrl"] = ""
+    if isinstance(info, dict):
+        # OrcaSlicer's device tab shows these; hide what this user may not see.
+        if not access.may(slicer, access.SEE_OTHER_PRINTS, info):
+            info["printFileName"] = ""
+            info["printFileThumbUrl"] = ""
+        if not access.may(slicer, access.VIEW_CAMERA, info):
+            info["cameraStreamUrl"] = ""
     return JSONResponse(result)
 
 
@@ -200,7 +202,7 @@ async def control(request: Request) -> JSONResponse:
         return JSONResponse(_AUTH_FAILED)
     payload = body.get("payload") or {}
     if not await access.may_send_command(slicer, payload.get("cmd", ""), payload.get("args")):
-        return JSONResponse({"code": 1, "message": "You don't have permission to do that"})
+        return JSONResponse({"code": 1, "message": access.FORBIDDEN})
     return JSONResponse(await printer_link.proxy("/control", _to_printer(body)))
 
 
@@ -237,9 +239,6 @@ async def upload_gcode(request: Request) -> JSONResponse:
     uploader = access.slicer_identity(serial, check_code)
     if not uploader:
         return JSONResponse(_AUTH_FAILED)
-    if access.upload_limit_reached(uploader):
-        log.info("Upload refused: user %s already has %d queued jobs", uploader.id, uploader.upload_limit)
-        return JSONResponse({"code": 1, "message": f"Queue limit reached: you can have {uploader.upload_limit} jobs waiting at once"})
 
     # -- Read the raw body as-is --
     raw_body = await request.body()
@@ -273,6 +272,12 @@ async def upload_gcode(request: Request) -> JSONResponse:
 
     # -- Save raw body to disk, named by job ID to avoid any collisions --
     Path(settings.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
+
+    # Checked here, with no await before add_job, so uploads sent at the same
+    # moment can't all slip under the limit.
+    if access.queue_full(uploader):
+        log.info("Upload refused: user %s is at their queue limit of %d", uploader.id, uploader.upload_limit)
+        return JSONResponse({"code": 1, "message": access.queue_full_message(uploader)})
 
     # We need the job ID before we can name the file, so insert the row first
     # with a placeholder path, then update it once we know the ID.
@@ -448,6 +453,8 @@ async def get_queue(include_deleted: bool = False, user: dict = Depends(current_
 # fan the stream out to every client via per-client asyncio queues.
 
 _stream_clients: set[asyncio.Queue] = set()
+# How often an open camera stream re-checks that its viewer may still watch.
+_CAMERA_RECHECK_SECONDS = 10
 _stream_task:    asyncio.Task | None = None
 _stream_url:     str | None = None
 _stream_content_type: str = "multipart/x-mixed-replace; boundary=boundarydonotcross"
@@ -583,18 +590,33 @@ async def camera_stream(request: Request) -> StreamingResponse:
     """
     if not settings.PRINTER_IP:
         raise HTTPException(status_code=503, detail="Printer not configured")
-    await access.require_camera(current_user(request))
+    user = current_user(request)
+    await access.require_now(user, access.VIEW_CAMERA)
 
     q: asyncio.Queue = asyncio.Queue(maxsize=60)
     _stream_clients.add(q)
     _ensure_relay_running()
 
+    async def still_allowed() -> bool:
+        # The print on the bed, or the user's permissions, may have changed.
+        fresh = users_db.get_user(user["id"])
+        try:
+            return bool(fresh and not fresh["disabled"]
+                        and await access.may_now(who(fresh), access.VIEW_CAMERA))
+        except HTTPException:
+            return False
+
     async def generate():
+        next_check = time.monotonic() + _CAMERA_RECHECK_SECONDS
         try:
             while True:
                 chunk = await asyncio.wait_for(q.get(), timeout=15)
                 if chunk is None:
                     break
+                if time.monotonic() >= next_check:
+                    if not await still_allowed():
+                        break
+                    next_check = time.monotonic() + _CAMERA_RECHECK_SECONDS
                 yield chunk
         except (asyncio.TimeoutError, asyncio.CancelledError):
             pass
@@ -627,7 +649,7 @@ async def printer_thumbnail(user: dict = Depends(current_user)) -> Response:
     """
     if not settings.PRINTER_IP:
         raise HTTPException(status_code=404, detail="Printer not configured")
-    await access.require_see_print(user)
+    await access.require_now(user, access.SEE_OTHER_PRINTS)
     url = f"http://{settings.PRINTER_IP}:8898/getThum"
     timeout = aiohttp.ClientTimeout(total=10)
     try:
@@ -685,7 +707,7 @@ async def printer_control(body: ControlRequest, user: dict = Depends(current_use
     `control_prints` (pause, resume, cancel).
     """
     if not await access.may_send_command(who(user), body.cmd, body.args):
-        raise HTTPException(status_code=403, detail="You don't have permission to do that")
+        raise HTTPException(status_code=403, detail=access.FORBIDDEN)
     result = await printer_link.proxy("/control", {
         "serialNumber": settings.PRINTER_SERIAL,
         "checkCode":    settings.PRINTER_CHECK_CODE,
@@ -859,9 +881,11 @@ async def filament_action(
 async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
     """
     `next_job` is the job that prints next, shown only to its owner and
-    admins. If the current print belongs to someone else, its name and
-    thumbnail are hidden (`is_own_print: false`); the camera and progress
-    stay visible.
+    admins. If this user may not see the current print, its name and
+    thumbnail are hidden (`print_hidden: true`); progress stays visible.
+    `has_camera`, `can_light`, `can_control_print` and `can_clear_bed` say
+    what they may do with it. `can` repeats /auth/me's, so permission
+    changes reach an open page without a reload.
     """
     scope = queue_scope(user)
     next_job = db.next_queued_job()
@@ -914,15 +938,16 @@ async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
             current = access.current_print_job(detail)
             w = who(user)
             own = access.owns_current_print(w, detail)
+            rights = access.print_rights(w, detail)
             printer_state["is_own_print"] = own
-            printer_state["can_control_print"] = access.may_control_print(w, detail)
-            printer_state["can_clear_bed"] = own or w.may(access.CLEAR_BED)
-            printer_state["can_light"] = access.may_switch_light(w, detail)
-            printer_state["has_camera"] = printer_state["has_camera"] and access.may_view_camera(w, detail)
+            printer_state["can_control_print"] = rights[access.CONTROL_PRINTS]
+            printer_state["can_clear_bed"] = rights[access.CLEAR_BED]
+            printer_state["can_light"] = rights[access.LIGHT]
+            printer_state["has_camera"] = printer_state["has_camera"] and rights[access.VIEW_CAMERA]
             printer_state["current_job_id"] = current["id"] if current and own else None
             if current and w.may(access.SEE_OTHER_PRINTS):
                 printer_state["owner"] = current.get("owner_username")
-            printer_state["print_hidden"] = bool(printer_state["file"]) and not access.may_see_print(w, detail)
+            printer_state["print_hidden"] = bool(printer_state["file"]) and not rights[access.SEE_OTHER_PRINTS]
             if printer_state["print_hidden"]:
                 printer_state["file"] = "Another user's print"
                 printer_state["thumb_url"] = ""
@@ -933,6 +958,7 @@ async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
         "printer":      printer_state,
         "next_job":     next_job,
         "queued_count": queued_count,
+        "can":          access.capabilities(user),
     }
 
 
@@ -1010,7 +1036,9 @@ async def update_mappings(
 @app.post("/queue/{job_id}/requeue", tags=["Queue"], summary="Move a job back to queued")
 async def requeue_job(job_id: int, user: dict = Depends(current_user)) -> dict[str, Any]:
     """Move any job back to queued status so it will be picked up by Send Next."""
-    owned_job(job_id, user)
+    job = owned_job(job_id, user)
+    if job["status"] != "queued" and access.queue_full(who(user)):
+        raise HTTPException(status_code=409, detail=access.queue_full_message(who(user)))
     db.requeue_job(job_id)
     return {"requeued": True, "job": db.get_job(job_id)}
 
@@ -1028,7 +1056,7 @@ async def send_specific_job(job_id: int, user: dict = Depends(current_user)) -> 
     if job["status"] == "deleted":
         raise HTTPException(status_code=400, detail="Cannot send a deleted job")
     if not user["is_admin"]:
-        if not access.may_jump_queue(user) and not access.is_next_in_line(job_id):
+        if not access.has(user, access.JUMP_QUEUE) and not access.is_next_in_line(job_id):
             raise HTTPException(status_code=409, detail="Another job is ahead of this one in the queue")
         if not await _printer_is_idle():
             raise HTTPException(status_code=409, detail="The printer is busy")
