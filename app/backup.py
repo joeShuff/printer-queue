@@ -261,21 +261,69 @@ def _check_db(path: Path) -> None:
         raise _bad("queue.db in the backup isn't a print queue database")
 
 
-def _extract(zip_path: Path, staging: Path) -> int:
-    """Unpack a backup into staging/, checking every name. Returns the upload count."""
+MB = 1024 * 1024
+CUT_OFF_HINT = (
+    "Check the file is the same size as on the Backup page you exported it from, "
+    "and download it again if not. If you're restoring through the Home Assistant "
+    "sidebar, try again on port 8898 directly, e.g. http://homeassistant.local:8898."
+)
+# Files a desktop OS adds when you unzip and re-zip a backup.
+_OS_JUNK = ("__MACOSX/", ".DS_Store", "Thumbs.db", "desktop.ini")
+
+
+def _is_junk(name: str) -> bool:
+    return name.startswith("__MACOSX/") or PurePosixPath(name).name in _OS_JUNK
+
+
+def _mb(n: int) -> str:
+    return f"{n / MB:.1f} MB" if n < 10 * MB else f"{n / MB:.0f} MB"
+
+
+def _open_zip(zip_path: Path) -> zipfile.ZipFile:
+    with open(zip_path, "rb") as f:
+        starts_like_zip = f.read(4) == b"PK\x03\x04"
     try:
         zf = zipfile.ZipFile(zip_path)
     except zipfile.BadZipFile:
+        if starts_like_zip:
+            raise _bad(f"That zip is incomplete: it stops part way through ({_mb(zip_path.stat().st_size)} arrived). "
+                       + CUT_OFF_HINT)
         raise _bad("That file isn't a zip")
+    # A whole backup's first entry is at the start of the file. A cut-off one
+    # can still open, because the stored 3MFs inside it are zips too, and then
+    # it looks like a zip of 3D/... and Metadata/... with no queue.db.
+    infos = zf.infolist()
+    if starts_like_zip and infos and min(i.header_offset for i in infos) > 0:
+        zf.close()
+        raise _bad(f"That zip is incomplete: it stops part way through ({_mb(zip_path.stat().st_size)} arrived), "
+                   "so the list of files at its end is missing. " + CUT_OFF_HINT)
+    return zf
+
+
+def _backup_root(names: list[str]) -> str:
+    """The folder the backup sits in: "" normally, or "name/" if someone
+    unzipped the backup and zipped the folder again."""
+    if DB_NAME in names:
+        return ""
+    roots = {n.split("/", 1)[0] for n in names}
+    if len(roots) == 1 and (root := roots.pop() + "/") + DB_NAME in names:
+        return root
+    found = ", ".join(sorted({n.split("/", 1)[0] + ("/" if "/" in n else "") for n in names})[:5]) or "nothing"
+    raise _bad(f"That zip isn't a print queue backup: there's no queue.db at its top level (it has {found})")
+
+
+def _extract(zip_path: Path, staging: Path) -> int:
+    """Unpack a backup into staging/, checking every name. Returns the upload count."""
+    zf = _open_zip(zip_path)
     with zf:
-        names = [i for i in zf.infolist() if not i.is_dir()]
-        if DB_NAME not in {i.filename for i in names}:
-            raise _bad("That zip isn't a print queue backup: it has no queue.db")
+        names = [i for i in zf.infolist() if not i.is_dir() and not _is_junk(i.filename)]
+        root = _backup_root([i.filename for i in names])
         (staging / UPLOADS).mkdir(parents=True)
         uploads = 0
         for info in names:
-            p = PurePosixPath(info.filename)
-            if info.filename == DB_NAME:
+            name = info.filename[len(root):] if info.filename.startswith(root) else info.filename
+            p = PurePosixPath(name)
+            if name == DB_NAME:
                 dest = staging / DB_NAME
             elif len(p.parts) == 2 and p.parts[0] == UPLOADS and p.name not in ("", ".", ".."):
                 dest = staging / UPLOADS / p.name
@@ -314,6 +362,13 @@ def _swap_in(staging: Path) -> None:
         conn.commit()
 
 
+def _int_header(request: Request, name: str) -> int | None:
+    try:
+        return int(request.headers[name])
+    except (KeyError, ValueError):
+        return None
+
+
 @router.post("/admin/import", tags=["Admin"], summary="Restore a backup zip, replacing everything here")
 async def import_backup(request: Request) -> dict[str, Any]:
     """
@@ -326,9 +381,18 @@ async def import_backup(request: Request) -> dict[str, Any]:
     Path(settings.DATA_DIR).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=settings.DATA_DIR) as tmp:
         zip_path = Path(tmp) / "backup.zip"
+        received = 0
         with open(zip_path, "wb") as out:
             async for chunk in request.stream():
                 out.write(chunk)
+                received += len(chunk)
+        # The UI sends the file's size, which survives proxies that drop or
+        # rewrite Content-Length, so a cut-off upload is caught here.
+        expected = _int_header(request, "x-backup-size") or _int_header(request, "content-length")
+        if expected and received < expected:
+            raise _bad(f"The upload was cut off: {_mb(received)} of {_mb(expected)} arrived. "
+                       "If you're restoring through the Home Assistant sidebar, try again on "
+                       "port 8898 directly, e.g. http://homeassistant.local:8898.")
         staging = Path(tmp) / "staging"
         uploads = _extract(zip_path, staging)
         _swap_in(staging)
