@@ -9,6 +9,7 @@ Each job stores:
     insert between items cheaply. Sorted ascending; lowest = next to print.
 """
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -19,13 +20,29 @@ from .config import settings
 
 _lock = threading.RLock()  # re-entrant: get_conn() can migrate while a caller holds it
 _conn: sqlite3.Connection | None = None
+_conn_inode: int | None = None  # which file _conn has open
+
+
+def _db_inode() -> int | None:
+    try:
+        return os.stat(settings.DB_PATH).st_ino
+    except OSError:
+        return None
 
 
 def get_conn() -> sqlite3.Connection:
-    global _conn
+    global _conn, _conn_inode
+    if _conn is not None and _db_inode() != _conn_inode:
+        # A backup import (maybe in the add-on's other server process) swapped
+        # the database file. Reopen so we don't keep using the old one.
+        with _lock:
+            if _conn is not None and _db_inode() != _conn_inode:
+                _conn.close()
+                _conn = None
     if _conn is None:
         Path(settings.DATA_DIR).mkdir(parents=True, exist_ok=True)
         _conn = sqlite3.connect(settings.DB_PATH, check_same_thread=False)
+        _conn_inode = _db_inode()
         _conn.row_factory = sqlite3.Row
         _conn.execute(
             """

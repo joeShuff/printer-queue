@@ -152,6 +152,7 @@ SLICER_PATHS = {"/product", "/detail", "/control", "/gcodeList", "/gcodeThumb", 
 PUBLIC_PATHS = {
     "/", "/health",
     "/auth/state", "/auth/login", "/auth/logout", "/auth/setup", "/auth/register",
+    "/admin/import",  # checks for itself: an admin, or anyone before setup
 } | SLICER_PATHS
 
 # Camera viewers like VLC can't send headers, so this path also takes an
