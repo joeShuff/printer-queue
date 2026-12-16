@@ -1,0 +1,251 @@
+"""
+Login, first-run setup, self-service account endpoints and the admin API.
+"""
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from . import access, auth, users_db
+from .auth import current_user, require_admin
+
+router = APIRouter()
+
+
+class Credentials(BaseModel):
+    username: str = Field(..., example="joe")
+    password: str = Field(..., example="correct horse battery staple")
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str
+
+
+class TokenCreate(BaseModel):
+    name: str = Field(..., example="Home Assistant")
+
+
+class SettingsUpdate(BaseModel):
+    allow_signups: bool | None = None
+
+
+class UserUpdate(BaseModel):
+    is_admin: bool | None = None
+    disabled: bool | None = None
+    password: str | None = None
+
+
+def signups_allowed() -> bool:
+    return users_db.get_setting("allow_signups", "false") == "true"
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def _set_session_cookie(request: Request, response: Response, user_id: int) -> None:
+    token = auth.new_session(user_id)
+    https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
+    )
+    # Path "/" rather than the ingress root_path: in the add-on the UI is
+    # also reachable directly on port 8898, where that prefix isn't used.
+    response.set_cookie(
+        auth.SESSION_COOKIE, token,
+        max_age=auth.SESSION_TTL, httponly=True, samesite="lax", secure=https, path="/",
+    )
+
+
+def _me(user: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **auth.public_user(user),
+        "slicer_code": user["slicer_code"],
+        "can": access.capabilities(user),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Login and setup
+# ---------------------------------------------------------------------------
+
+@router.get("/auth/state", tags=["Auth"], summary="What the UI should show: setup, login or the app")
+async def auth_state(request: Request) -> dict[str, Any]:
+    user = request.state.user
+    return {
+        "needs_setup": users_db.count_users() == 0,
+        "allow_signups": signups_allowed(),
+        "user": _me(user) if user else None,
+    }
+
+
+@router.post("/auth/setup", tags=["Auth"], summary="Create the first admin account")
+async def setup(body: Credentials, request: Request, response: Response) -> dict[str, Any]:
+    """
+    Only works while there are no users. Every existing job (from before
+    users were added) is given to this admin.
+    """
+    user = auth.create_first_admin(body.username, body.password)
+    if user is None:
+        raise HTTPException(status_code=409, detail="Setup is already done")
+    _set_session_cookie(request, response, user["id"])
+    return {"user": _me(user)}
+
+
+@router.post("/auth/login", tags=["Auth"], summary="Log in")
+async def login(body: Credentials, request: Request, response: Response) -> dict[str, Any]:
+    ip = _client_ip(request)
+    auth.check_rate_limit(ip)
+    user = auth.authenticate(body.username, body.password)
+    if user is None:
+        auth.record_failure(ip)
+        raise HTTPException(status_code=401, detail="Wrong username or password")
+    auth.clear_failures(ip)
+    _set_session_cookie(request, response, user["id"])
+    return {"user": _me(user)}
+
+
+@router.post("/auth/logout", tags=["Auth"], summary="Log out")
+async def logout(request: Request, response: Response) -> dict[str, Any]:
+    token = request.cookies.get(auth.SESSION_COOKIE)
+    if token:
+        auth.end_session(token)
+    response.delete_cookie(auth.SESSION_COOKIE, path="/")
+    return {"logged_out": True}
+
+
+@router.post("/auth/register", tags=["Auth"], summary="Create an account (when signups are allowed)")
+async def register(body: Credentials, request: Request, response: Response) -> dict[str, Any]:
+    if users_db.count_users() == 0:
+        raise HTTPException(status_code=409, detail="Create the admin account first")
+    if not signups_allowed():
+        raise HTTPException(status_code=403, detail="Signups are turned off")
+    auth.check_rate_limit(_client_ip(request))
+    user = auth.create_user(body.username, body.password, is_admin=False)
+    _set_session_cookie(request, response, user["id"])
+    return {"user": _me(user)}
+
+
+# ---------------------------------------------------------------------------
+# Your account
+# ---------------------------------------------------------------------------
+
+@router.get("/auth/me", tags=["Auth"], summary="The logged-in user")
+async def me(user: dict = Depends(current_user)) -> dict[str, Any]:
+    return _me(user)
+
+
+@router.post("/auth/password", tags=["Auth"], summary="Change your password")
+async def change_password(body: PasswordChange, request: Request, user: dict = Depends(current_user)) -> dict[str, Any]:
+    if not auth.verify_password(body.current_password, user["password_hash"]):
+        raise HTTPException(status_code=400, detail="Current password is wrong")
+    auth.validate_password(body.new_password)
+    users_db.update_user(user["id"], password_hash=auth.hash_password(body.new_password))
+    # Log out every other browser.
+    token = request.cookies.get(auth.SESSION_COOKIE)
+    users_db.delete_user_sessions(user["id"], keep_token_hash=auth.session_hash(token) if token else None)
+    return {"changed": True}
+
+
+@router.post("/auth/slicer-code", tags=["Auth"], summary="Generate a new slicer check code")
+async def regenerate_slicer_code(user: dict = Depends(current_user)) -> dict[str, Any]:
+    """The old code stops working, so update OrcaSlicer afterwards."""
+    code = auth.new_slicer_code()
+    users_db.update_user(user["id"], slicer_code=code)
+    return {"slicer_code": code}
+
+
+@router.get("/auth/tokens", tags=["Auth"], summary="List your API tokens")
+async def list_tokens(user: dict = Depends(current_user)) -> dict[str, Any]:
+    return {"tokens": users_db.list_api_tokens(user["id"])}
+
+
+@router.post("/auth/tokens", tags=["Auth"], summary="Create an API token")
+async def create_token(body: TokenCreate, user: dict = Depends(current_user)) -> dict[str, Any]:
+    """
+    The token is shown once. Send it as `Authorization: Bearer <token>`.
+    It acts as you, so an admin's token can call admin endpoints like
+    `/queue/next`.
+    """
+    name = body.name.strip()[:64]
+    if not name:
+        raise HTTPException(status_code=422, detail="Give the token a name")
+    token, record = auth.new_api_token(user["id"], name)
+    return {"token": token, **record}
+
+
+@router.delete("/auth/tokens/{token_id}", tags=["Auth"], summary="Revoke an API token")
+async def delete_token(token_id: int, user: dict = Depends(current_user)) -> dict[str, Any]:
+    if not users_db.delete_api_token(user["id"], token_id):
+        raise HTTPException(status_code=404, detail="Token not found")
+    return {"deleted": True}
+
+
+# ---------------------------------------------------------------------------
+# Admin
+# ---------------------------------------------------------------------------
+
+@router.get("/admin/settings", tags=["Admin"], summary="Server settings")
+async def get_settings(_admin: dict = Depends(require_admin)) -> dict[str, Any]:
+    return {"allow_signups": signups_allowed()}
+
+
+@router.put("/admin/settings", tags=["Admin"], summary="Change server settings")
+async def put_settings(body: SettingsUpdate, _admin: dict = Depends(require_admin)) -> dict[str, Any]:
+    if body.allow_signups is not None:
+        users_db.set_setting("allow_signups", "true" if body.allow_signups else "false")
+    return {"allow_signups": signups_allowed()}
+
+
+@router.get("/admin/users", tags=["Admin"], summary="List users")
+async def list_users(_admin: dict = Depends(require_admin)) -> dict[str, Any]:
+    return {
+        "users": [
+            {**auth.public_user(u), "queued_count": u["queued_count"]}
+            for u in users_db.list_users()
+        ]
+    }
+
+
+def _would_remove_last_admin(target: dict[str, Any]) -> bool:
+    return target["is_admin"] and not target["disabled"] and users_db.count_active_admins() <= 1
+
+
+@router.patch("/admin/users/{user_id}", tags=["Admin"], summary="Change a user's role, status or password")
+async def update_user(user_id: int, body: UserUpdate, admin: dict = Depends(require_admin)) -> dict[str, Any]:
+    target = users_db.get_user(user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    changes: dict[str, Any] = {}
+    if body.is_admin is not None and body.is_admin != target["is_admin"]:
+        if not body.is_admin and _would_remove_last_admin(target):
+            raise HTTPException(status_code=409, detail="There must be at least one admin")
+        changes["is_admin"] = body.is_admin
+    if body.disabled is not None and body.disabled != target["disabled"]:
+        if body.disabled and target["id"] == admin["id"]:
+            raise HTTPException(status_code=409, detail="You can't disable your own account")
+        if body.disabled and _would_remove_last_admin(target):
+            raise HTTPException(status_code=409, detail="There must be at least one admin")
+        changes["disabled"] = body.disabled
+    if body.password is not None:
+        auth.validate_password(body.password)
+        changes["password_hash"] = auth.hash_password(body.password)
+    users_db.update_user(user_id, **changes)
+    if changes.get("disabled") or "password_hash" in changes:
+        users_db.delete_user_sessions(user_id)
+    return {"user": auth.public_user(users_db.get_user(user_id))}  # type: ignore[arg-type]
+
+
+@router.delete("/admin/users/{user_id}", tags=["Admin"], summary="Delete a user")
+async def delete_user(user_id: int, admin: dict = Depends(require_admin)) -> dict[str, Any]:
+    """Their queued jobs are removed; jobs already sent stay in the history."""
+    target = users_db.get_user(user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target["id"] == admin["id"]:
+        raise HTTPException(status_code=409, detail="You can't delete your own account")
+    if _would_remove_last_admin(target):
+        raise HTTPException(status_code=409, detail="There must be at least one admin")
+    users_db.delete_user(user_id)
+    return {"deleted": True}

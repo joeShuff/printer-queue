@@ -17,7 +17,7 @@ from typing import Any
 
 from .config import settings
 
-_lock = threading.Lock()
+_lock = threading.RLock()  # re-entrant: get_conn() can migrate while a caller holds it
 _conn: sqlite3.Connection | None = None
 
 
@@ -69,6 +69,8 @@ def get_conn() -> sqlite3.Connection:
                     (float(i + 1), row[0]),
                 )
             _conn.commit()
+        from . import users_db  # the user tables build on jobs
+        users_db.migrate(_conn)
     return _conn
 
 
@@ -107,6 +109,7 @@ def add_job(
     printing_time: int,
     total_layers: int,
     material_mappings: list,
+    owner_id: int | None = None,
 ) -> dict[str, Any]:
     with _lock:
         conn = get_conn()
@@ -117,8 +120,8 @@ def add_job(
                 raw_headers, body_path, content_type,
                 filename, file_size, tool_count,
                 use_matl_station, leveling_before_print,
-                printing_time, total_layers, material_mappings
-               ) VALUES ('queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                printing_time, total_layers, material_mappings, owner_id
+               ) VALUES ('queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 time.time(),
                 pos,
@@ -133,6 +136,7 @@ def add_job(
                 printing_time,
                 total_layers,
                 json.dumps(material_mappings),
+                owner_id,
             ),
         )
         conn.commit()
@@ -163,59 +167,81 @@ def set_print_meta(job_id: int, printing_time: int, total_layers: int) -> None:
         conn.commit()
 
 
+# Jobs joined with their owner's name. owner_username is NULL for unclaimed
+# jobs and for jobs whose owner was deleted.
+_JOB_SELECT = (
+    "SELECT jobs.*, users.username AS owner_username "
+    "FROM jobs LEFT JOIN users ON users.id = jobs.owner_id"
+)
+
+
 def get_job(job_id: int) -> dict[str, Any] | None:
     conn = get_conn()
-    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    row = conn.execute(f"{_JOB_SELECT} WHERE jobs.id = ?", (job_id,)).fetchone()
     return _row_to_dict(row) if row else None
 
 
-def list_jobs(status: str | None = None, include_deleted: bool = False) -> list[dict[str, Any]]:
+def list_jobs(
+    status: str | None = None,
+    include_deleted: bool = False,
+    owner_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """List jobs in queue order. owner_id limits the list to one user's jobs."""
     conn = get_conn()
+    where: list[str] = []
+    args: list[Any] = []
     if status:
-        rows = conn.execute(
-            "SELECT * FROM jobs WHERE status = ? ORDER BY queue_position ASC, id ASC",
-            (status,),
-        ).fetchall()
-    elif include_deleted:
-        rows = conn.execute(
-            "SELECT * FROM jobs ORDER BY queue_position ASC, id ASC"
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT * FROM jobs WHERE status != 'deleted' ORDER BY queue_position ASC, id ASC"
-        ).fetchall()
-    return [_row_to_dict(r) for r in rows]
+        where.append("jobs.status = ?")
+        args.append(status)
+    elif not include_deleted:
+        where.append("jobs.status != 'deleted'")
+    if owner_id is not None:
+        where.append("jobs.owner_id = ?")
+        args.append(owner_id)
+    sql = _JOB_SELECT
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY jobs.queue_position ASC, jobs.id ASC"
+    return [_row_to_dict(r) for r in conn.execute(sql, args).fetchall()]
 
 
 def next_queued_job() -> dict[str, Any] | None:
+    """The job that prints next, whoever owns it."""
     conn = get_conn()
     row = conn.execute(
-        "SELECT * FROM jobs WHERE status = 'queued' ORDER BY queue_position ASC, id ASC LIMIT 1"
+        f"{_JOB_SELECT} WHERE jobs.status = 'queued' "
+        "ORDER BY jobs.queue_position ASC, jobs.id ASC LIMIT 1"
     ).fetchone()
     return _row_to_dict(row) if row else None
 
 
-def reorder_queue(ordered_ids: list[int]) -> None:
+def reorder_queue(ordered_ids: list[int], owner_id: int | None = None) -> None:
     """
-    Set queue_position for queued jobs based on the supplied ID order.
-    Only queued jobs are repositioned; non-queued IDs in the list are ignored.
-    Positions are assigned as 1.0, 2.0, 3.0 ... for clean integer values.
+    Reorder queued jobs. The jobs in scope (one user's, or every queued job
+    when owner_id is None) swap among the places they already hold, in the
+    order given; jobs in scope but missing from the list keep their relative
+    order after the listed ones. Jobs out of scope don't move.
+
+    Example: A1 B1 A2 B2, user A orders [A2, A1] -> A2 B1 A1 B2.
+
+    The whole queue is then renumbered 1.0, 2.0, ... so no two jobs share
+    a position.
     """
     with _lock:
         conn = get_conn()
-        queued_ids = {
-            r[0] for r in conn.execute(
-                "SELECT id FROM jobs WHERE status = 'queued'"
-            ).fetchall()
-        }
-        pos = 1.0
-        for job_id in ordered_ids:
-            if job_id in queued_ids:
-                conn.execute(
-                    "UPDATE jobs SET queue_position = ? WHERE id = ?",
-                    (pos, job_id),
-                )
-                pos += 1.0
+        queue = conn.execute(
+            "SELECT id, owner_id FROM jobs WHERE status = 'queued' "
+            "ORDER BY queue_position ASC, id ASC"
+        ).fetchall()
+        in_scope = [r["id"] for r in queue if owner_id is None or r["owner_id"] == owner_id]
+        scope = set(in_scope)
+        listed = [i for i in dict.fromkeys(ordered_ids) if i in scope]
+        moved = iter(listed + [i for i in in_scope if i not in set(listed)])
+        final = [next(moved) if r["id"] in scope else r["id"] for r in queue]
+        conn.executemany(
+            "UPDATE jobs SET queue_position = ? WHERE id = ?",
+            [(float(pos), job_id) for pos, job_id in enumerate(final, start=1)],
+        )
         conn.commit()
 
 
@@ -279,13 +305,20 @@ def delete_job(job_id: int) -> bool:
         return cur.rowcount > 0
 
 
-def clear_queue() -> int:
-    """Soft-delete all queued/error jobs."""
+def clear_queue(owner_id: int | None) -> int:
+    """Soft-delete queued/error jobs: one user's, or everyone's when owner_id is None."""
     with _lock:
         conn = get_conn()
-        cur = conn.execute(
-            "UPDATE jobs SET status = 'deleted' WHERE status IN ('queued', 'error')"
-        )
+        if owner_id is None:
+            cur = conn.execute(
+                "UPDATE jobs SET status = 'deleted' WHERE status IN ('queued', 'error')"
+            )
+        else:
+            cur = conn.execute(
+                "UPDATE jobs SET status = 'deleted' "
+                "WHERE status IN ('queued', 'error') AND owner_id = ?",
+                (owner_id,),
+            )
         conn.commit()
         return cur.rowcount
 

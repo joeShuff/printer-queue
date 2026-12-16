@@ -2,10 +2,553 @@
   "openapi": "3.1.0",
   "info": {
     "title": "AD5X Print Queue",
-    "description": "\nA self-hosted print queue proxy for the FlashForge AD5X with IFS.\n\nOrcaSlicer connects to this server instead of the printer directly.\nStatus and control requests are forwarded live to the real printer; uploads are intercepted and queued.\n\nUse `/queue/next` or per-job `/queue/{id}/send` to dispatch jobs when ready.\n",
+    "description": "\nA self-hosted print queue proxy for the FlashForge AD5X with IFS.\n\nOrcaSlicer connects to this server instead of the printer directly.\nStatus and control requests are forwarded live to the real printer; uploads are intercepted and queued.\n\nUse `/queue/next` or per-job `/queue/{id}/send` to dispatch jobs when ready.\n\nEach user has their own queue. Every endpoint except `/health`, the `/auth/*`\nlogin endpoints and the FlashForge protocol endpoints needs a login: the UI's\nsession cookie, or an API token from your account sent as\n`Authorization: Bearer <token>`.\n",
     "version": "2.0.0"
   },
   "paths": {
+    "/auth/state": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "What the UI should show: setup, login or the app",
+        "operationId": "auth_state_auth_state_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Auth State Auth State Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/setup": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Create the first admin account",
+        "description": "Only works while there are no users. Every existing job (from before\nusers were added) is given to this admin.",
+        "operationId": "setup_auth_setup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Credentials"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Setup Auth Setup Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Log in",
+        "operationId": "login_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Credentials"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Login Auth Login Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Log out",
+        "operationId": "logout_auth_logout_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Logout Auth Logout Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/register": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Create an account (when signups are allowed)",
+        "operationId": "register_auth_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Credentials"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Register Auth Register Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/me": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "The logged-in user",
+        "operationId": "me_auth_me_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Me Auth Me Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/password": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Change your password",
+        "operationId": "change_password_auth_password_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Change Password Auth Password Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/slicer-code": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Generate a new slicer check code",
+        "description": "The old code stops working, so update OrcaSlicer afterwards.",
+        "operationId": "regenerate_slicer_code_auth_slicer_code_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Regenerate Slicer Code Auth Slicer Code Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/tokens": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "List your API tokens",
+        "operationId": "list_tokens_auth_tokens_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response List Tokens Auth Tokens Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Create an API token",
+        "description": "The token is shown once. Send it as `Authorization: Bearer <token>`.\nIt acts as you, so an admin's token can call admin endpoints like\n`/queue/next`.",
+        "operationId": "create_token_auth_tokens_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Create Token Auth Tokens Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/tokens/{token_id}": {
+      "delete": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Revoke an API token",
+        "operationId": "delete_token_auth_tokens__token_id__delete",
+        "parameters": [
+          {
+            "name": "token_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Token Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Delete Token Auth Tokens  Token Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/settings": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Server settings",
+        "operationId": "get_settings_admin_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Get Settings Admin Settings Get"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Change server settings",
+        "operationId": "put_settings_admin_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Put Settings Admin Settings Put"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/users": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "List users",
+        "operationId": "list_users_admin_users_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response List Users Admin Users Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/users/{user_id}": {
+      "patch": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Change a user's role, status or password",
+        "operationId": "update_user_admin_users__user_id__patch",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Update User Admin Users  User Id  Patch"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Admin"
+        ],
+        "summary": "Delete a user",
+        "description": "Their queued jobs are removed; jobs already sent stay in the history.",
+        "operationId": "delete_user_admin_users__user_id__delete",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Delete User Admin Users  User Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/product": {
       "post": {
         "tags": [
@@ -68,7 +611,7 @@
         "tags": [
           "Proxy"
         ],
-        "summary": "File list on printer",
+        "summary": "File list on printer (admin code only)",
         "operationId": "gcode_list_gcodeList_post",
         "responses": {
           "200": {
@@ -87,7 +630,7 @@
         "tags": [
           "Proxy"
         ],
-        "summary": "Thumbnail from printer storage",
+        "summary": "Thumbnail from printer storage (admin code only)",
         "operationId": "gcode_thumb_gcodeThumb_post",
         "responses": {
           "200": {
@@ -126,7 +669,7 @@
         "tags": [
           "Queue"
         ],
-        "summary": "List all jobs",
+        "summary": "List your jobs (admins see everyone's)",
         "operationId": "get_queue_queue_get",
         "parameters": [
           {
@@ -147,7 +690,6 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true,
                   "title": "Response Get Queue Queue Get"
                 }
               }
@@ -166,13 +708,56 @@
         }
       }
     },
+    "/printer/stream/debug": {
+      "get": {
+        "tags": [
+          "Printer"
+        ],
+        "summary": "Debug info for the camera stream (admin)",
+        "description": "Connects to the camera and returns the raw response headers and first\nchunk of data (hex + text) without relaying anything to clients.\nUse this to diagnose stream compatibility issues.",
+        "operationId": "camera_stream_debug_printer_stream_debug_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Camera Stream Debug Printer Stream Debug Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/printer/stream": {
+      "get": {
+        "tags": [
+          "Printer"
+        ],
+        "summary": "MJPEG camera stream (multi-client relay)",
+        "description": "Relay the printer's MJPEG camera stream to multiple clients simultaneously.\nThe camera only accepts one connection \u2014 this endpoint fans it out to all\nconnected clients.\n\nCompatible with browsers (`<img src=\"/printer/stream\">`), VLC, and\napplications like PrinterGuard. Every logged-in user can watch it. Apps\nthat can't log in can pass an API token: `/printer/stream?token=pq_...`.",
+        "operationId": "camera_stream_printer_stream_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/printer/thumbnail": {
       "get": {
         "tags": [
           "Printer"
         ],
         "summary": "Current print thumbnail (HTTPS-safe proxy)",
-        "description": "Proxy the current print thumbnail from the printer.\nThe printer serves it over plain HTTP which browsers block when the UI\nis served over HTTPS (mixed content). This endpoint fetches it server-side\nand re-serves it over the same HTTPS connection as the UI.",
+        "description": "Proxy the current print thumbnail from the printer.\nThe printer serves it over plain HTTP which browsers block when the UI\nis served over HTTPS (mixed content). This endpoint fetches it server-side\nand re-serves it over the same HTTPS connection as the UI.\n\nOnly the print's owner and admins can see it.",
         "operationId": "printer_thumbnail_printer_thumbnail_get",
         "responses": {
           "200": {
@@ -192,7 +777,7 @@
           "Utility"
         ],
         "summary": "OrcaSlicer connection details for this proxy",
-        "description": "Returns the connection details the user should enter in OrcaSlicer\n(i.e. this proxy server's details, not the printer's).",
+        "description": "Returns the connection details the user should enter in OrcaSlicer\n(i.e. this proxy server's details, not the printer's). The check code is\nthe user's own slicer code, which is how uploads land in their queue.",
         "operationId": "server_info_server_info_get",
         "responses": {
           "200": {
@@ -200,7 +785,6 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
                   "title": "Response Server Info Server Info Get"
                 }
@@ -216,7 +800,7 @@
           "Printer"
         ],
         "summary": "Send a control command to the printer",
-        "description": "Send a control command to the printer.\n\nCommon commands:\n\n| cmd | args | Description |\n|-----|------|-------------|\n| `jobCtl_cmd` | `{\"action\": \"pause\"}` | Pause current print |\n| `jobCtl_cmd` | `{\"action\": \"continue\"}` | Resume paused print |\n| `jobCtl_cmd` | `{\"action\": \"cancel\"}` | Cancel current print |\n| `stateCtrl_cmd` | `{\"action\": \"setClearPlatform\"}` | Confirm bed is empty |\n| `lightControl_cmd` | `{\"status\": \"open\"}` | Turn light on |\n| `lightControl_cmd` | `{\"status\": \"close\"}` | Turn light off |",
+        "description": "Send a control command to the printer.\n\nCommon commands:\n\n| cmd | args | Description |\n|-----|------|-------------|\n| `jobCtl_cmd` | `{\"action\": \"pause\"}` | Pause current print |\n| `jobCtl_cmd` | `{\"action\": \"continue\"}` | Resume paused print |\n| `jobCtl_cmd` | `{\"action\": \"cancel\"}` | Cancel current print |\n| `stateCtrl_cmd` | `{\"action\": \"setClearPlatform\"}` | Confirm bed is empty |\n| `lightControl_cmd` | `{\"status\": \"open\"}` | Turn light on |\n| `lightControl_cmd` | `{\"status\": \"close\"}` | Turn light off |\n\nAnyone can switch the light. Other commands are for the current print's\nowner and admins.",
         "operationId": "printer_control_printer_control_post",
         "requestBody": {
           "content": {
@@ -250,12 +834,55 @@
         }
       }
     },
+    "/printer/temperature": {
+      "post": {
+        "tags": [
+          "Printer"
+        ],
+        "summary": "Set bed and nozzle target temperatures",
+        "description": "Set either heater independently while the printer is idle.\n\nOmitted values are left unchanged. Use -100 to turn an individual heater off.",
+        "operationId": "set_printer_temperature_printer_temperature_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TemperatureControlRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Set Printer Temperature Printer Temperature Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/printer/detail": {
       "get": {
         "tags": [
           "Printer"
         ],
-        "summary": "Full raw detail response from printer",
+        "summary": "Full raw detail response from printer (admin)",
         "description": "Return the full live /detail response from the printer.",
         "operationId": "printer_detail_printer_detail_get",
         "responses": {
@@ -270,12 +897,122 @@
         }
       }
     },
+    "/printer/filaments/palette": {
+      "get": {
+        "tags": [
+          "Printer"
+        ],
+        "summary": "Colours the AD5X can show for an IFS slot",
+        "description": "The 24 slot colours the printer's screen can draw. Other colours are snapped to the nearest one.",
+        "operationId": "filament_palette_printer_filaments_palette_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Filament Palette Printer Filaments Palette Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/printer/filaments/config": {
+      "post": {
+        "tags": [
+          "Printer"
+        ],
+        "summary": "Configure IFS slot material and colour",
+        "description": "Set the material and RGB metadata for one of the four AD5X IFS slots.",
+        "operationId": "configure_filament_printer_filaments_config_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FilamentConfigRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Configure Filament Printer Filaments Config Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/printer/filaments/action": {
+      "post": {
+        "tags": [
+          "Printer"
+        ],
+        "summary": "Load, unload, or cancel an IFS operation",
+        "description": "Run an AD5X IFS load/unload operation. The printer performs heating and feed sequencing.",
+        "operationId": "filament_action_printer_filaments_action_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FilamentActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Filament Action Printer Filaments Action Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/queue/status": {
       "get": {
         "tags": [
           "Queue"
         ],
         "summary": "Live printer state and next queued job",
+        "description": "`next_job` is the job that prints next, shown only to its owner and\nadmins. If the current print belongs to someone else, its name and\nthumbnail are hidden (`is_own_print: false`); the camera and progress\nstay visible.",
         "operationId": "queue_status_queue_status_get",
         "responses": {
           "200": {
@@ -283,7 +1020,6 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
                   "title": "Response Queue Status Queue Status Get"
                 }
@@ -299,7 +1035,7 @@
           "Queue"
         ],
         "summary": "Reorder queued jobs",
-        "description": "Supply a list of job IDs in the desired order — first ID will print next.\nOnly queued jobs are repositioned; other statuses are ignored.",
+        "description": "Supply a list of job IDs in the desired order \u2014 first ID will print next.\nOnly queued jobs are repositioned; other statuses are ignored.\n\nA regular user only reorders their own jobs, within the places in the\nqueue they already hold. Admins reorder the whole queue.",
         "operationId": "reorder_queue_queue_reorder_post",
         "requestBody": {
           "content": {
@@ -317,7 +1053,6 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
                   "title": "Response Reorder Queue Queue Reorder Post"
                 }
@@ -342,8 +1077,8 @@
         "tags": [
           "Queue"
         ],
-        "summary": "Send the next queued job to the printer",
-        "description": "Dispatch the next queued job to the printer. Called from Home Assistant.",
+        "summary": "Send the next queued job to the printer (admin)",
+        "description": "Dispatch the next queued job to the printer. Called from Home Assistant\nwith an admin's API token: `Authorization: Bearer pq_...`.",
         "operationId": "send_next_job_queue_next_post",
         "responses": {
           "200": {
@@ -351,9 +1086,62 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
                   "title": "Response Send Next Job Queue Next Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/queue/{job_id}/mappings": {
+      "post": {
+        "tags": [
+          "Queue"
+        ],
+        "summary": "Update material mappings for a queued job",
+        "description": "Update the IFS slot assignments for a queued job before it's sent.\n\nmaterialMappings is stored as a base64 header in raw_headers \u2014 we update\nthat so the correct mappings are used when the job is dispatched.",
+        "operationId": "update_mappings_queue__job_id__mappings_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMappingsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "title": "Response Update Mappings Queue  Job Id  Mappings Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -387,7 +1175,6 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true,
                   "title": "Response Requeue Job Queue  Job Id  Requeue Post"
                 }
               }
@@ -412,7 +1199,7 @@
           "Queue"
         ],
         "summary": "Immediately dispatch a specific job",
-        "description": "Immediately dispatch a specific job to the printer regardless of queue position or printer state.",
+        "description": "Immediately dispatch a specific job to the printer.\n\nAdmins can send any job, regardless of queue position or printer state.\nA regular user can send their own job only when the printer is idle and\nno one else's job is ahead of it.",
         "operationId": "send_specific_job_queue__job_id__send_post",
         "parameters": [
           {
@@ -432,7 +1219,6 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true,
                   "title": "Response Send Specific Job Queue  Job Id  Send Post"
                 }
               }
@@ -517,7 +1303,6 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": true,
                   "title": "Response Delete Job Queue  Job Id  Delete"
                 }
               }
@@ -541,18 +1326,39 @@
         "tags": [
           "Queue"
         ],
-        "summary": "Soft-delete all queued and errored jobs",
-        "description": "Soft-delete all queued (and errored) jobs that haven't been sent.",
+        "summary": "Soft-delete your queued and errored jobs",
+        "description": "Soft-delete your queued (and errored) jobs that haven't been sent.\nAdmins can pass `?all=true` to clear everyone's.",
         "operationId": "clear_queue_queue_clear_post",
+        "parameters": [
+          {
+            "name": "all",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "All"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
                   "title": "Response Clear Queue Queue Clear Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -565,7 +1371,7 @@
         "tags": [
           "Queue"
         ],
-        "summary": "Purge deleted rows and orphaned files from disk",
+        "summary": "Purge deleted rows and orphaned files from disk (admin)",
         "description": "Delete body files on disk no longer referenced by active jobs,\nthen hard-purge deleted rows from the DB.",
         "operationId": "cleanup_queue_cleanup_post",
         "responses": {
@@ -574,7 +1380,6 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
                   "title": "Response Cleanup Queue Cleanup Post"
                 }
@@ -608,52 +1413,6 @@
           }
         }
       }
-    },
-    "/printer/temperature": {
-      "post": {
-        "tags": [
-          "Printer"
-        ],
-        "summary": "Set bed and nozzle target temperatures",
-        "description": "Set either heater independently while the printer is idle. Omitted values are left unchanged. Use -100 to turn an individual heater off.",
-        "operationId": "set_printer_temperature_printer_temperature_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TemperatureControlRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Printer is not idle"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
     }
   },
   "components": {
@@ -667,7 +1426,6 @@
             "example": "jobCtl_cmd"
           },
           "args": {
-            "additionalProperties": true,
             "type": "object",
             "title": "Args",
             "description": "Command arguments",
@@ -683,6 +1441,67 @@
         ],
         "title": "ControlRequest"
       },
+      "Credentials": {
+        "properties": {
+          "username": {
+            "type": "string",
+            "title": "Username",
+            "example": "joe"
+          },
+          "password": {
+            "type": "string",
+            "title": "Password",
+            "example": "correct horse battery staple"
+          }
+        },
+        "type": "object",
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "Credentials"
+      },
+      "FilamentActionRequest": {
+        "properties": {
+          "slot": {
+            "type": "integer",
+            "title": "Slot"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slot",
+          "action"
+        ],
+        "title": "FilamentActionRequest"
+      },
+      "FilamentConfigRequest": {
+        "properties": {
+          "slot": {
+            "type": "integer",
+            "title": "Slot"
+          },
+          "material_name": {
+            "type": "string",
+            "title": "Material Name"
+          },
+          "color": {
+            "type": "string",
+            "title": "Color"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slot",
+          "material_name",
+          "color"
+        ],
+        "title": "FilamentConfigRequest"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -695,6 +1514,24 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "PasswordChange": {
+        "properties": {
+          "current_password": {
+            "type": "string",
+            "title": "Current Password"
+          },
+          "new_password": {
+            "type": "string",
+            "title": "New Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "title": "PasswordChange"
       },
       "ReorderRequest": {
         "properties": {
@@ -717,6 +1554,119 @@
           "order"
         ],
         "title": "ReorderRequest"
+      },
+      "SettingsUpdate": {
+        "properties": {
+          "allow_signups": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allow Signups"
+          }
+        },
+        "type": "object",
+        "title": "SettingsUpdate"
+      },
+      "TemperatureControlRequest": {
+        "properties": {
+          "bed_temp": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bed Temp"
+          },
+          "nozzle_temp": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nozzle Temp"
+          }
+        },
+        "type": "object",
+        "title": "TemperatureControlRequest"
+      },
+      "TokenCreate": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "example": "Home Assistant"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "TokenCreate"
+      },
+      "UpdateMappingsRequest": {
+        "properties": {
+          "material_mappings": {
+            "items": {},
+            "type": "array",
+            "title": "Material Mappings",
+            "description": "Updated material mappings list"
+          }
+        },
+        "type": "object",
+        "required": [
+          "material_mappings"
+        ],
+        "title": "UpdateMappingsRequest"
+      },
+      "UserUpdate": {
+        "properties": {
+          "is_admin": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Admin"
+          },
+          "disabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disabled"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          }
+        },
+        "type": "object",
+        "title": "UserUpdate"
       },
       "ValidationError": {
         "properties": {
@@ -741,13 +1691,6 @@
           "type": {
             "type": "string",
             "title": "Error Type"
-          },
-          "input": {
-            "title": "Input"
-          },
-          "ctx": {
-            "type": "object",
-            "title": "Context"
           }
         },
         "type": "object",
@@ -757,36 +1700,18 @@
           "type"
         ],
         "title": "ValidationError"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "API token from your account in the queue UI"
       },
-      "TemperatureControlRequest": {
-        "properties": {
-          "bed_temp": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Bed Temp",
-            "description": "Bed target in °C (0–100); -100 turns the heater off"
-          },
-          "nozzle_temp": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Nozzle Temp",
-            "description": "Nozzle target in °C (0–265); -100 turns the heater off"
-          }
-        },
-        "type": "object",
-        "title": "TemperatureControlRequest"
+      "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "pq_session"
       }
     }
   },
@@ -801,11 +1726,27 @@
     },
     {
       "name": "Proxy",
-      "description": "FlashForge protocol endpoints proxied to the real printer — used by OrcaSlicer, not intended for direct use"
+      "description": "FlashForge protocol endpoints proxied to the real printer \u2014 used by OrcaSlicer, not intended for direct use"
     },
     {
       "name": "Utility",
       "description": "Health check and server info"
+    },
+    {
+      "name": "Auth",
+      "description": "Login, first-run setup, your account and API tokens"
+    },
+    {
+      "name": "Admin",
+      "description": "Users and server settings (admin only)"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    },
+    {
+      "cookieAuth": []
     }
   ]
 }
