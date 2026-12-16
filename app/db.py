@@ -9,6 +9,7 @@ Each job stores:
     insert between items cheaply. Sorted ascending; lowest = next to print.
 """
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -19,13 +20,29 @@ from .config import settings
 
 _lock = threading.RLock()  # re-entrant: get_conn() can migrate while a caller holds it
 _conn: sqlite3.Connection | None = None
+_conn_inode: int | None = None  # which file _conn has open
+
+
+def _db_inode() -> int | None:
+    try:
+        return os.stat(settings.DB_PATH).st_ino
+    except OSError:
+        return None
 
 
 def get_conn() -> sqlite3.Connection:
-    global _conn
+    global _conn, _conn_inode
+    if _conn is not None and _db_inode() != _conn_inode:
+        # A backup import (maybe in the add-on's other server process) swapped
+        # the database file. Reopen so we don't keep using the old one.
+        with _lock:
+            if _conn is not None and _db_inode() != _conn_inode:
+                _conn.close()
+                _conn = None
     if _conn is None:
         Path(settings.DATA_DIR).mkdir(parents=True, exist_ok=True)
         _conn = sqlite3.connect(settings.DB_PATH, check_same_thread=False)
+        _conn_inode = _db_inode()
         _conn.row_factory = sqlite3.Row
         _conn.execute(
             """
@@ -71,7 +88,33 @@ def get_conn() -> sqlite3.Connection:
             _conn.commit()
         from . import users_db  # the user tables build on jobs
         users_db.migrate(_conn)
+        _rebase_upload_paths(_conn)
     return _conn
+
+
+def _rebase_upload_paths(conn: sqlite3.Connection) -> None:
+    """Point stored file paths at the current UPLOAD_DIR.
+
+    Jobs store absolute paths, so a DATA_DIR copied to a new place (Docker's
+    /data to the HA add-on's /share/printer-queue) would leave every job
+    pointing at files that are not there. Files always live directly in
+    UPLOAD_DIR, so keep each file name and swap the folder.
+    """
+    upload_dir = Path(settings.UPLOAD_DIR)
+    rows = conn.execute("SELECT id, body_path, gcode_path FROM jobs").fetchall()
+    changed = 0
+    for r in rows:
+        new = {}
+        for col in ("body_path", "gcode_path"):
+            old = r[col]
+            if old and Path(old).parent != upload_dir:
+                new[col] = str(upload_dir / Path(old).name)
+        if new:
+            sets = ", ".join(f"{c} = ?" for c in new)
+            conn.execute(f"UPDATE jobs SET {sets} WHERE id = ?", (*new.values(), r["id"]))
+            changed += 1
+    if changed:
+        conn.commit()
 
 
 def _next_position(conn: sqlite3.Connection) -> float:

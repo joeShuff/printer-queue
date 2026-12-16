@@ -60,3 +60,14 @@ The queue UI is accessible:
 ## Data storage
 
 Files and the queue database are stored in `/share/printer-queue` — shared HA storage that survives addon updates and reinstalls.
+### Moving from the Docker image
+
+Your queue, users, tokens and slicer check codes carry over with a backup:
+
+1. In the old install, open **Admin → Backup → Export backup**. This downloads one zip.
+2. Stop the old container so nothing new is queued there.
+3. Start this add-on and open it. On the "Create the admin account" screen, choose **Restore a backup** and pick the zip.
+4. Log in with your old account.
+5. In OrcaSlicer, change the printer's IP to your HA host. Check codes stay the same.
+
+An admin can also import later from **Admin → Backup**, which replaces everything on this install.

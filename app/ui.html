@@ -1314,6 +1314,22 @@ async function api(url, {method="GET", body} = {}) {
   return data;
 }
 
+// Sends a backup zip to /admin/import. The import replaces the users too,
+// so the caller reloads the page afterwards to log in with the backup's accounts.
+async function importBackup(file) {
+  const r = await fetch(`${API}/admin/import`, {
+    method:"POST", headers:{"Content-Type":"application/zip"}, body:file,
+  });
+  let data = {};
+  try { data = await r.json(); } catch {}
+  if (!r.ok) throw new Error(data.detail || "Import failed");
+  return data;
+}
+
+function restoredMessage(d) {
+  return `Restored ${d.jobs} job${d.jobs===1?"":"s"} and ${d.users} user${d.users===1?"":"s"}. Log in with an account from the backup.`;
+}
+
 const inputStyle = C => ({
   width:"100%", padding:"9px 10px", border:`1px solid ${C.border}`, borderRadius:6,
   background:C.surface, color:C.textPri, fontSize:14,
@@ -1345,7 +1361,21 @@ function AuthScreen({ state, onAuthed }) {
   const [confirmPw, setConfirmPw] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [restored, setRestored] = useState("");
+  const restoreInput = useRef(null);
   const creating = setup || mode === "register";
+
+  async function restore(e) {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    setError(""); setRestoring(true);
+    try {
+      setRestored(restoredMessage(await importBackup(file)));
+      setTimeout(() => location.reload(), 2000);
+    } catch (err) { setError(err.message); setRestoring(false); }
+  }
 
   async function submit(e) {
     e.preventDefault();
@@ -1399,6 +1429,17 @@ function AuthScreen({ state, onAuthed }) {
             background:C.teal,color:"#fff",border:"none",borderRadius:6,padding:"10px 16px",
             fontSize:14,fontWeight:500,cursor:"pointer",opacity:busy||!username||!password?0.5:1,
           }}>{busy ? "…" : setup ? "Create admin account" : mode === "register" ? "Create account" : "Log in"}</button>
+          {setup && (
+            <>
+              <input ref={restoreInput} type="file" accept=".zip,application/zip" onChange={restore} style={{display:"none"}}/>
+              {restored
+                ? <div role="status" style={{fontSize:13,color:C.teal,background:C.tealLight,padding:"8px 10px",borderRadius:6}}>{restored}</div>
+                : <button type="button" disabled={restoring} onClick={() => restoreInput.current.click()}
+                          style={{background:"none",border:"none",color:C.teal,fontSize:13,cursor:"pointer",padding:4,opacity:restoring?0.5:1}}>
+                    {restoring ? "Restoring backup…" : "Moving from another install? Restore a backup"}
+                  </button>}
+            </>
+          )}
           {!setup && state.allow_signups && (
             <button type="button" onClick={() => { setMode(m => m === "login" ? "register" : "login"); setError(""); }}
                     style={{background:"none",border:"none",color:C.teal,fontSize:13,cursor:"pointer",padding:4}}>
@@ -1585,6 +1626,20 @@ function AdminModal({ me, onClose, toast }) {
     catch (e) { toast(e.message, "error"); }
   }
 
+  const importInput = useRef(null);
+  const [importing, setImporting] = useState(false);
+  async function doImport(e) {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!confirm(`Replace everything here with ${file.name}? The queue, users and uploaded files on this install are deleted, and you log in again with an account from the backup.`)) return;
+    setImporting(true);
+    try {
+      toast(restoredMessage(await importBackup(file)));
+      setTimeout(() => location.reload(), 2000);
+    } catch (err) { toast(err.message, "error"); setImporting(false); }
+  }
+
   const on = settingsState?.allow_signups;
   return (
     <Modal title="Admin" maxWidth={620} onClose={onClose}>
@@ -1667,6 +1722,20 @@ function AdminModal({ me, onClose, toast }) {
             })}
           </div>
           <p style={{fontSize:12,color:C.textMuted,marginTop:8}}>Admins can do everything. Give a user extra powers with Permissions. Change your own password from your account.</p>
+        </section>
+
+        <section>
+          <SectionTitle>Backup</SectionTitle>
+          <p style={{fontSize:12,color:C.textMuted,marginBottom:10,lineHeight:1.45}}>
+            Export downloads the queue, users and uploaded files as one zip. Import it on another install to move there, such as the Home Assistant add-on. Importing replaces everything on this install.
+          </p>
+          <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+            <a href={`${API}/admin/export`} download className="ripple" style={{
+              background:C.teal,color:"#fff",borderRadius:6,padding:"6px 12px",fontSize:13,fontWeight:500,textDecoration:"none",
+            }}>Export backup</a>
+            <Btn size="sm" loading={importing} onClick={() => importInput.current.click()}>Import backup…</Btn>
+            <input ref={importInput} type="file" accept=".zip,application/zip" onChange={doImport} style={{display:"none"}}/>
+          </div>
         </section>
       </div>
     </Modal>
