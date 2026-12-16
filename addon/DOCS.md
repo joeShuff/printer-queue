@@ -60,3 +60,12 @@ The queue UI is accessible:
 ## Data storage
 
 Files and the queue database are stored in `/share/printer-queue` — shared HA storage that survives addon updates and reinstalls.
+### Moving from the Docker image
+
+Your queue, users, tokens and slicer check codes carry over by copying the old data folder:
+
+1. Stop the old container (`docker compose down` or `docker stop printer-queue`) so the database is not mid-write.
+2. Copy `queue.db` and the `uploads/` folder out of its `/data` volume (`docker cp printer-queue:/data ./printer-queue-data`).
+3. Stop this add-on, then put both into `/share/printer-queue/` (the **share** folder over Samba, or `/share/printer-queue` over SSH), replacing any `queue.db` the add-on made.
+4. Start the add-on. On start it points the jobs at their files in the new folder.
+5. In OrcaSlicer, change the printer's IP to your HA host. Check codes stay the same.

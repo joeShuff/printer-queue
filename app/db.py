@@ -71,7 +71,33 @@ def get_conn() -> sqlite3.Connection:
             _conn.commit()
         from . import users_db  # the user tables build on jobs
         users_db.migrate(_conn)
+        _rebase_upload_paths(_conn)
     return _conn
+
+
+def _rebase_upload_paths(conn: sqlite3.Connection) -> None:
+    """Point stored file paths at the current UPLOAD_DIR.
+
+    Jobs store absolute paths, so a DATA_DIR copied to a new place (Docker's
+    /data to the HA add-on's /share/printer-queue) would leave every job
+    pointing at files that are not there. Files always live directly in
+    UPLOAD_DIR, so keep each file name and swap the folder.
+    """
+    upload_dir = Path(settings.UPLOAD_DIR)
+    rows = conn.execute("SELECT id, body_path, gcode_path FROM jobs").fetchall()
+    changed = 0
+    for r in rows:
+        new = {}
+        for col in ("body_path", "gcode_path"):
+            old = r[col]
+            if old and Path(old).parent != upload_dir:
+                new[col] = str(upload_dir / Path(old).name)
+        if new:
+            sets = ", ".join(f"{c} = ?" for c in new)
+            conn.execute(f"UPDATE jobs SET {sets} WHERE id = ?", (*new.values(), r["id"]))
+            changed += 1
+    if changed:
+        conn.commit()
 
 
 def _next_position(conn: sqlite3.Connection) -> float:
