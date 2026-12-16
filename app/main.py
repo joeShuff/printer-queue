@@ -34,7 +34,8 @@ QUEUE (Home Assistant / UI) — need a login cookie or an API token:
   POST /queue/cleanup             delete orphaned files + purge deleted DB rows (admin)
 
 BACKUP:
-  GET  /admin/export              zip of queue.db + uploads/ (admin)
+  POST /admin/exports             start a background export: zip of queue.db + uploads/ (admin)
+  GET  /admin/exports             list exports; download ready ones for 7 days (admin)
   POST /admin/import              restore that zip, replacing everything (admin, or before setup)
 
 USERS:
@@ -104,7 +105,7 @@ from .threemf import extract_meta, extract_thumbnail
 from . import access, auth, db, printer_link, users_db
 from .access import owned_job, queue_scope, who
 from .accounts import router as accounts_router
-from .backup import router as backup_router
+from .backup import router as backup_router, sweeper as backup_sweeper
 from .auth import current_user, require_admin, require_permission
 from .filament_colours import AD5X_PALETTE, snap_to_ad5x_palette
 from .config import settings
@@ -141,6 +142,11 @@ session cookie, or an API token from your account sent as
 app.middleware("http")(auth.require_login)
 app.include_router(accounts_router)
 app.include_router(backup_router)
+
+
+@app.on_event("startup")
+async def _start_export_sweeper() -> None:
+    asyncio.create_task(backup_sweeper())
 
 
 # ---------------------------------------------------------------------------

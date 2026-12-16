@@ -166,6 +166,7 @@ function fmt_time(s) {
 }
 function fmt_size(b) {
   if (!b) return "—";
+  if (b > 1e9) return `${(b/1e9).toFixed(2)} GB`;
   if (b > 1e6) return `${(b/1e6).toFixed(1)} MB`;
   if (b > 1e3) return `${Math.round(b/1e3)} KB`;  return `${b} B`;
 }
@@ -1584,6 +1585,109 @@ function UploadLimit({ u, onSave }) {
   );
 }
 
+// ── Backup (inside the admin modal) ───────────────────────────────────────────
+// Export runs as a server job: start it, then download the zip from the list
+// once it's ready. Zips are deleted after retention_days; rows stay as history.
+function BackupSection({ toast }) {
+  const C = useC();
+  const [exports, setExports] = useState(null);
+  const [retention, setRetention] = useState(7);
+  const [starting, setStarting] = useState(false);
+  const running = !!exports?.some(e => e.status === "running");
+
+  const load = useCallback(async () => {
+    try { const d = await api("/admin/exports"); setExports(d.exports); setRetention(d.retention_days); }
+    catch (e) { toast(e.message, "error"); }
+  }, [toast]);
+  useEffect(() => { load(); }, [load]);
+  // Poll while a job runs, then stop.
+  useEffect(() => {
+    if (!running) return;
+    const t = setInterval(load, 2000);
+    return () => clearInterval(t);
+  }, [running, load]);
+
+  async function start() {
+    setStarting(true);
+    try { await api("/admin/exports", {method:"POST"}); await load(); }
+    catch (e) { toast(e.message, "error"); }
+    finally { setStarting(false); }
+  }
+  async function remove(e) {
+    try { await api(`/admin/exports/${e.id}`, {method:"DELETE"}); toast("Export deleted"); await load(); }
+    catch (err) { toast(err.message, "error"); }
+  }
+
+  const importInput = useRef(null);
+  const [importing, setImporting] = useState(false);
+  async function doImport(e) {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!confirm(`Replace everything here with ${file.name}? The queue, users and uploaded files on this install are deleted, and you log in again with an account from the backup.`)) return;
+    setImporting(true);
+    try {
+      toast(restoredMessage(await importBackup(file)));
+      setTimeout(() => location.reload(), 2000);
+    } catch (err) { toast(err.message, "error"); setImporting(false); }
+  }
+
+  const statusChip = e => ({
+    running: <Chip label="Exporting" color={C.teal} bg={C.tealLight}/>,
+    ready:   <Chip label="Ready" color={C.teal} bg={C.tealLight}/>,
+    failed:  <Chip label="Failed" color={C.error} bg={C.errorBg}/>,
+    expired: <Chip label="Expired" color={C.textMuted} bg={C.bg}/>,
+    deleted: <Chip label="Deleted" color={C.textMuted} bg={C.bg}/>,
+  }[e.status]);
+  const detail = e => {
+    if (e.status === "running")
+      return e.files_total ? `Zipping ${e.files_done} of ${e.files_total} files…` : "Starting…";
+    if (e.status === "ready") return `${fmt_size(e.size)} · expires ${fmt_date(e.expires_at)}`;
+    if (e.status === "failed") return e.error || "Failed";
+    if (e.status === "expired") return "Zip removed after " + retention + " days";
+    return "Zip deleted";
+  };
+
+  return (
+    <section>
+      <SectionTitle>Backup</SectionTitle>
+      <p style={{fontSize:12,color:C.textMuted,marginBottom:10,lineHeight:1.45}}>
+        Export zips the queue, users and uploaded files on the server. Download it from the list when it's ready, and import it on another install to move there, such as the Home Assistant add-on. Zips are deleted after {retention} days. Importing replaces everything on this install.
+      </p>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+        <Btn size="sm" variant="primary" loading={starting} disabled={running} onClick={start}
+             title={running ? "An export is already running" : undefined}>Export backup</Btn>
+        <Btn size="sm" loading={importing} onClick={() => importInput.current.click()}>Import backup…</Btn>
+        <input ref={importInput} type="file" accept=".zip,application/zip" onChange={doImport} style={{display:"none"}}/>
+      </div>
+      {exports && exports.length > 0 && (
+        <div style={{marginTop:12,display:"flex",flexDirection:"column"}}>
+          {exports.map(e => (
+            <div key={e.id} style={{padding:"8px 0",borderTop:`1px solid ${C.border}`,display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+              <div style={{flex:"1 1 220px",minWidth:0}}>
+                <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+                  <span style={{fontSize:13,color:C.textPri,fontWeight:500}}>{fmt_date(e.created_at)}</span>
+                  {statusChip(e)}
+                  {e.created_by && <span style={{fontSize:12,color:C.textMuted}}>by {e.created_by}</span>}
+                </div>
+                <div style={{fontSize:12,color:e.status==="failed"?C.error:C.textMuted,marginTop:2}}>{detail(e)}</div>
+              </div>
+              {e.status === "ready" && (
+                <div style={{display:"flex",gap:4}}>
+                  <a href={`${API}/admin/exports/${e.id}/download`} download={e.filename} className="ripple" style={{
+                    background:C.teal,color:"#fff",borderRadius:6,padding:"6px 12px",fontSize:13,fontWeight:500,textDecoration:"none",
+                  }}>Download</a>
+                  <Btn size="sm" variant="ghost" onClick={() => remove(e)}>Delete</Btn>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function AdminModal({ me, onClose, toast }) {
   const C = useC();
   const [settingsState, setSettingsState] = useState(null);
@@ -1624,20 +1728,6 @@ function AdminModal({ me, onClose, toast }) {
     if (!confirm(`Delete ${u.username}? Their queued prints are removed. Prints already sent stay in the history.`)) return;
     try { await api(`/admin/users/${u.id}`, {method:"DELETE"}); toast(`Deleted ${u.username}`); await load(); }
     catch (e) { toast(e.message, "error"); }
-  }
-
-  const importInput = useRef(null);
-  const [importing, setImporting] = useState(false);
-  async function doImport(e) {
-    const file = e.target.files[0];
-    e.target.value = "";
-    if (!file) return;
-    if (!confirm(`Replace everything here with ${file.name}? The queue, users and uploaded files on this install are deleted, and you log in again with an account from the backup.`)) return;
-    setImporting(true);
-    try {
-      toast(restoredMessage(await importBackup(file)));
-      setTimeout(() => location.reload(), 2000);
-    } catch (err) { toast(err.message, "error"); setImporting(false); }
   }
 
   const on = settingsState?.allow_signups;
@@ -1724,19 +1814,7 @@ function AdminModal({ me, onClose, toast }) {
           <p style={{fontSize:12,color:C.textMuted,marginTop:8}}>Admins can do everything. Give a user extra powers with Permissions. Change your own password from your account.</p>
         </section>
 
-        <section>
-          <SectionTitle>Backup</SectionTitle>
-          <p style={{fontSize:12,color:C.textMuted,marginBottom:10,lineHeight:1.45}}>
-            Export downloads the queue, users and uploaded files as one zip. Import it on another install to move there, such as the Home Assistant add-on. Importing replaces everything on this install.
-          </p>
-          <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-            <a href={`${API}/admin/export`} download className="ripple" style={{
-              background:C.teal,color:"#fff",borderRadius:6,padding:"6px 12px",fontSize:13,fontWeight:500,textDecoration:"none",
-            }}>Export backup</a>
-            <Btn size="sm" loading={importing} onClick={() => importInput.current.click()}>Import backup…</Btn>
-            <input ref={importInput} type="file" accept=".zip,application/zip" onChange={doImport} style={{display:"none"}}/>
-          </div>
-        </section>
+        <BackupSection toast={toast}/>
       </div>
     </Modal>
   );

@@ -64,7 +64,7 @@ Files and the queue database are stored in `/share/printer-queue` — shared HA 
 
 Your queue, users, tokens and slicer check codes carry over with a backup:
 
-1. In the old install, open **Admin → Backup → Export backup**. This downloads one zip.
+1. In the old install, open **Admin → Backup → Export backup**. The zip is built on the server; when the export shows **Ready**, press **Download**. Ready exports are kept for 7 days.
 2. Stop the old container so nothing new is queued there.
 3. Start this add-on and open it. On the "Create the admin account" screen, choose **Restore a backup** and pick the zip.
 4. Log in with your old account.

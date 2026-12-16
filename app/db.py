@@ -88,6 +88,8 @@ def get_conn() -> sqlite3.Connection:
             _conn.commit()
         from . import users_db  # the user tables build on jobs
         users_db.migrate(_conn)
+        from . import backup
+        backup.migrate(_conn)
         _rebase_upload_paths(_conn)
     return _conn
 
