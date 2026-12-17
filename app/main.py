@@ -109,6 +109,7 @@ from .backup import router as backup_router, sweeper as backup_sweeper
 from .auth import current_user, require_admin, require_permission
 from .filament_colours import AD5X_PALETTE, snap_to_ad5x_palette
 from .config import settings
+from .version import __version__
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("main")
@@ -117,7 +118,7 @@ import os as _os
 
 app = FastAPI(
     title="AD5X Print Queue",
-    version="2.0.0",
+    version=__version__,
     description="""
 A self-hosted print queue proxy for the FlashForge AD5X with IFS.
 
