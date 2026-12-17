@@ -20,3 +20,9 @@
 - Before you open a PR, check that its base is `develop`.
 - Put screenshots in the PR description. Don't commit them to the repo.
 - Say what you tested and what you couldn't test, for example on a real printer.
+
+## Releases
+
+- The version lives in `app/version.py`, `addon/config.yaml` and `docs/openapi.json`. Change it only with `python scripts/bump_version.py patch|minor|major` (or the **Bump version** Actions workflow, which opens the PR into `develop` for you). `tests/test_version.py` fails if the three disagree.
+- A develop → main PR fails the `version-bumped` check until the version is higher than `main`'s.
+- Merging into `main` tags `vX.Y.Z`, publishes a GitHub release and builds the semver images (`release.yml`). Don't tag by hand.

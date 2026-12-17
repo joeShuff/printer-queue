@@ -1,0 +1,38 @@
+name: Release
+
+# On every push to main, tag the version in addon/config.yaml as vX.Y.Z and
+# publish a GitHub release, unless that tag already exists. Then run the
+# image build on the tag, so GHCR gets :X.Y.Z, :X.Y and :X as well.
+# (A tag pushed with GITHUB_TOKEN doesn't trigger other workflows by itself,
+# hence the explicit dispatch.)
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep '^version:' addon/config.yaml | awk '{print $2}' | tr -d '"')
+          tag="v$version"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists; nothing to release."
+            exit 0
+          fi
+          git tag "$tag" "$GITHUB_SHA"
+          git push origin "$tag"
+          gh release create "$tag" --title "$tag" --generate-notes --verify-tag
+          gh workflow run build.yml --ref "$tag"
