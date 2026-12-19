@@ -28,6 +28,7 @@ class TokenCreate(BaseModel):
 
 class SettingsUpdate(BaseModel):
     allow_signups: bool | None = None
+    admins_see_other_prints: bool | None = None
 
 
 class UserUpdate(BaseModel):
@@ -192,14 +193,23 @@ async def delete_token(token_id: int, user: dict = Depends(current_user)) -> dic
 
 @router.get("/admin/settings", tags=["Admin"], summary="Server settings")
 async def get_settings(_admin: dict = Depends(require_admin)) -> dict[str, Any]:
-    return {"allow_signups": signups_allowed()}
+    return _settings()
+
+
+def _settings() -> dict[str, Any]:
+    return {
+        "allow_signups": signups_allowed(),
+        "admins_see_other_prints": access.admins_see_other_prints(),
+    }
 
 
 @router.put("/admin/settings", tags=["Admin"], summary="Change server settings")
 async def put_settings(body: SettingsUpdate, _admin: dict = Depends(require_admin)) -> dict[str, Any]:
     if body.allow_signups is not None:
         users_db.set_setting("allow_signups", "true" if body.allow_signups else "false")
-    return {"allow_signups": signups_allowed()}
+    if body.admins_see_other_prints is not None:
+        users_db.set_setting(access.ADMINS_SEE_OTHER_PRINTS, "true" if body.admins_see_other_prints else "false")
+    return _settings()
 
 
 @router.get("/admin/users", tags=["Admin"], summary="List users")

@@ -989,12 +989,28 @@ function PrinterPanel({
   );
 }
 
+// ── Switch ────────────────────────────────────────────────────────────────────
+function Switch({ on, label, onClick, disabled }) {
+  const C = useC();
+  return (
+    <button role="switch" aria-checked={!!on} aria-label={label} onClick={onClick}
+            disabled={disabled} style={{
+      width:44,height:24,borderRadius:99,border:"none",cursor:"pointer",position:"relative",flexShrink:0,
+      background:on ? C.teal : C.border, transition:"background 0.15s",
+    }}>
+      <span style={{position:"absolute",top:3,left:on?23:3,width:18,height:18,borderRadius:"50%",background:"#fff",transition:"left 0.15s",boxShadow:"0 1px 3px rgba(0,0,0,0.3)"}}/>
+    </button>
+  );
+}
+
 // ── Job Card ──────────────────────────────────────────────────────────────────
 function JobCard({
   job, onDelete, onRequeue, onSend, onChangeMappings, liveSlots, isNext, showOwner }) {
   const C = useC();
   const mappings   = job.material_mappings || [];
   const thumbUrl   = `${API}/queue/${job.id}/thumbnail`;
+  // Someone else's job: the server hides its name and picture.
+  const hidden     = !!job.hidden;
   const [thumbOk, setThumbOk] = useState(true);
   const [acting,  setActing]  = useState(null);
   const [showPicker, setShowPicker] = useState(false);
@@ -1033,7 +1049,8 @@ function JobCard({
               }}>Next</span>
             )}
             <span style={{
-              fontSize:13,fontWeight:500,color:C.textPri,
+              fontSize:13,fontWeight:500,color:hidden ? C.textSec : C.textPri,
+              fontStyle:hidden ? "italic" : undefined,
               overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",
             }} title={job.filename}>{job.filename}</span>
             {showOwner && (
@@ -1079,7 +1096,18 @@ function JobCard({
 
         {/* Body */}
         <div style={{display:"flex",gap:12,padding:"12px 14px"}}>
-          {thumbOk && (
+          {hidden && (
+            <div title="This print belongs to another user" style={{
+              width:60,height:60,borderRadius:8,flexShrink:0,
+              border:`1px dashed ${C.border}`,background:C.bg,color:C.textMuted,
+              display:"flex",alignItems:"center",justifyContent:"center",
+            }}>
+              <svg width="22" height="22" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/>
+              </svg>
+            </div>
+          )}
+          {!hidden && thumbOk && (
             <div style={{
               width:60,height:60,borderRadius:8,flexShrink:0,
               overflow:"hidden",border:`1px solid ${C.border}`,background:C.bg,
@@ -1712,8 +1740,8 @@ function AdminModal({ me, onClose, toast }) {
   }, [toast]);
   useEffect(() => { load(); }, [load]);
 
-  async function toggleSignups() {
-    try { setSettingsState(await api("/admin/settings", {method:"PUT", body:{allow_signups:!settingsState.allow_signups}})); }
+  async function toggleSetting(name) {
+    try { setSettingsState(await api("/admin/settings", {method:"PUT", body:{[name]:!settingsState[name]}})); }
     catch (e) { toast(e.message, "error"); }
   }
   async function patch(u, body, msg) {
@@ -1735,6 +1763,7 @@ function AdminModal({ me, onClose, toast }) {
   }
 
   const on = settingsState?.allow_signups;
+  const seeOthers = settingsState?.admins_see_other_prints;
   return (
     <Modal title="Admin" maxWidth={620} onClose={onClose}>
       <div style={{padding:"16px 20px",display:"flex",flexDirection:"column",gap:22}}>
@@ -1747,13 +1776,20 @@ function AdminModal({ me, onClose, toast }) {
                 {on ? "Anyone who can reach this page can create an account." : "Nobody new can create an account. Turn this on while someone signs up, then off again."}
               </div>
             </div>
-            <button role="switch" aria-checked={!!on} aria-label="Allow signups" onClick={toggleSignups}
-                    disabled={!settingsState} style={{
-              width:44,height:24,borderRadius:99,border:"none",cursor:"pointer",position:"relative",flexShrink:0,
-              background:on ? C.teal : C.border, transition:"background 0.15s",
-            }}>
-              <span style={{position:"absolute",top:3,left:on?23:3,width:18,height:18,borderRadius:"50%",background:"#fff",transition:"left 0.15s",boxShadow:"0 1px 3px rgba(0,0,0,0.3)"}}/>
-            </button>
+            <Switch on={on} label="Allow signups" onClick={() => toggleSetting("allow_signups")} disabled={!settingsState}/>
+          </div>
+        </section>
+
+        <section>
+          <SectionTitle>Privacy</SectionTitle>
+          <div style={{display:"flex",alignItems:"center",gap:12}}>
+            <div style={{flex:1}}>
+              <div style={{fontSize:14,color:C.textPri,fontWeight:500}}>Admins see other users' prints</div>
+              <div style={{fontSize:12,color:C.textMuted,marginTop:2}}>
+                {seeOthers ? "Admins see the name and picture of everyone's prints and queued jobs." : "Admins see other users' jobs in the queue and can still manage them, but not their names or pictures."}
+              </div>
+            </div>
+            <Switch on={seeOthers} label="Admins see other users' prints" onClick={() => toggleSetting("admins_see_other_prints")} disabled={!settingsState}/>
           </div>
         </section>
 
@@ -1815,7 +1851,7 @@ function AdminModal({ me, onClose, toast }) {
               );
             })}
           </div>
-          <p style={{fontSize:12,color:C.textMuted,marginTop:8}}>Admins can do everything. Give a user extra powers with Permissions. Change your own password from your account.</p>
+          <p style={{fontSize:12,color:C.textMuted,marginTop:8}}>Admins can do everything (other users' print names and pictures only if Privacy allows it). Give a user extra powers with Permissions. Change your own password from your account.</p>
         </section>
 
         <BackupSection toast={toast}/>

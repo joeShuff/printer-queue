@@ -35,7 +35,11 @@ def test_grant_shows_in_user_list_and_me(admin_client, user_client):
 
 def test_admins_have_every_permission(admin_client):
     can = admin_client.get("/auth/me").json()["can"]
-    assert all(can[p] for p in access.PERMISSIONS)
+    assert all(can[p] for p in access.PERMISSIONS if p != access.SEE_OTHER_PRINTS)
+    # Seeing other users' prints is a setting for admins, off by default.
+    assert can[access.SEE_OTHER_PRINTS] is False
+    admin_client.put("/admin/settings", json={"admins_see_other_prints": True})
+    assert admin_client.get("/auth/me").json()["can"][access.SEE_OTHER_PRINTS] is True
 
 
 def test_unknown_permission_is_refused(admin_client, user_client):
