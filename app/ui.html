@@ -1912,7 +1912,10 @@ function App({ me, dark, toggleDark, onLogout }) {
 
   const sendNext   = () => action("next",  "/queue/next",    "POST", d=>`Sent: ${d.job?.filename}`);
   const clearQueue = () => action("clear", "/queue/clear",   "POST", d=>`Cleared ${d.cleared} job${d.cleared!==1?"s":""}`);
-  const purge      = () => action("purge", "/queue/cleanup", "POST", d=>`Purged ${d.purged_rows} rows, ${d.removed_files.length} files`);
+  const purge      = () => {
+    if (!confirm("Purge removed jobs? Every removed job, and any uploaded file no active job uses, is permanently deleted from the server. This can't be undone.")) return;
+    action("purge", "/queue/cleanup", "POST", d=>`Purged ${d.purged_rows} rows, ${d.removed_files.length} files`);
+  };
   async function deleteJob(id) {
     try { await api(`/queue/${id}`,{method:"DELETE"}); await refresh(); }
     catch(e) { toast(e.message,"error"); }
