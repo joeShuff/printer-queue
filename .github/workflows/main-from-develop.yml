@@ -24,3 +24,26 @@ jobs:
             exit 1
           fi
           echo "Source is develop."
+
+  version-bumped:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the version was bumped
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          read_version() { grep '^version:' | awk '{print $2}' | tr -d '"'; }
+          old=$(git show "$BASE_SHA:addon/config.yaml" | read_version)
+          new=$(read_version < addon/config.yaml)
+          highest=$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -1)
+          if [ "$new" = "$old" ] || [ "$highest" != "$new" ]; then
+            echo "::error::addon/config.yaml is still $new (main has $old). Run Actions → Bump version, merge its PR into develop, then this PR picks it up."
+            exit 1
+          fi
+          echo "Version $old → $new."

@@ -1,0 +1,57 @@
+name: Bump version
+
+# Actions → "Bump version" → Run workflow. Bumps the version on develop in
+# every file it lives in and opens a PR into develop. Merge that, then open
+# the develop → main release PR as usual.
+#
+# Needs Settings → Actions → General → "Allow GitHub Actions to create and
+# approve pull requests" turned on.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Which part to bump (patch for fixes, minor for features, major for breaking changes)"
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: develop
+          fetch-depth: 0
+
+      - name: Bump
+        id: bump
+        run: echo "version=$(python3 scripts/bump_version.py '${{ inputs.bump }}')" >> "$GITHUB_OUTPUT"
+
+      - name: Open PR into develop
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          branch="release/bump-$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "Bump version to $VERSION"
+          git push -u origin "$branch"
+
+          git fetch -q --tags origin main
+          last_tag=$(git describe --tags --abbrev=0 --match 'v*' origin/main 2>/dev/null || true)
+          range="${last_tag:-origin/main}..HEAD"
+          {
+            echo "Bumps the version to **$VERSION** (${{ inputs.bump }}) in app/version.py, addon/config.yaml and docs/openapi.json."
+            echo
+            echo "Merged into develop since the last release:"
+            git log --merges --format='- %s' "$range" | grep -E 'Merge pull request #' | sed -E 's/Merge pull request (#[0-9]+) from .*/\1/' || true
+          } > body.md
+          gh pr create --base develop --head "$branch" --title "Bump version to $VERSION" --body-file body.md
