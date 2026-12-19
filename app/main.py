@@ -103,7 +103,7 @@ TAGS = [
 
 from .threemf import extract_meta, extract_thumbnail
 from . import access, auth, db, printer_link, users_db
-from .access import owned_job, queue_scope, who
+from .access import owned_job, present_job, queue_scope, who
 from .accounts import router as accounts_router
 from .backup import router as backup_router, sweeper as backup_sweeper
 from .auth import current_user, require_admin, require_permission
@@ -423,6 +423,11 @@ async def _dispatch_job(job: dict) -> None:
 
 @app.get("/queue", tags=["Queue"], summary="List your jobs (admins see everyone's)")
 async def get_queue(include_deleted: bool = False, user: dict = Depends(current_user)) -> dict[str, Any]:
+    """
+    Your jobs. Admins get everyone's, but another user's job comes without
+    its name or file details (`hidden: true`) unless the
+    `admins_see_other_prints` setting is on.
+    """
     jobs = db.list_jobs(
         include_deleted=include_deleted,
         owner_id=queue_scope(user),
@@ -454,6 +459,7 @@ async def get_queue(include_deleted: bool = False, user: dict = Depends(current_
                     m["slotMaterialColor"] = slot.get("materialColor", m.get("slotMaterialColor"))
                     m["materialName"] = slot.get("materialType", m.get("materialName"))
 
+    jobs = [present_job(j, user) for j in jobs]
     return {"jobs": jobs, "count": len(jobs)}
 
 
@@ -893,7 +899,7 @@ async def filament_action(
 async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
     """
     `next_job` is the job that prints next, shown only to its owner and
-    admins. If this user may not see the current print, its name and
+    admins (hidden as in /queue). If this user may not see the current print, its name and
     thumbnail are hidden (`print_hidden: true`); progress stays visible.
     `has_camera`, `can_light`, `can_control_print` and `can_clear_bed` say
     what they may do with it. `can` repeats /auth/me's, so permission
@@ -903,6 +909,7 @@ async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
     next_job = db.next_queued_job()
     if next_job and scope is not None and next_job.get("owner_id") != scope:
         next_job = None
+    next_job = present_job(next_job, user)
     queued_count = len(db.list_jobs(status="queued", owner_id=scope))
 
     printer_state: dict[str, Any] = {"state": "unknown"}
@@ -957,7 +964,7 @@ async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
             printer_state["can_light"] = rights[access.LIGHT]
             printer_state["has_camera"] = printer_state["has_camera"] and rights[access.VIEW_CAMERA]
             printer_state["current_job_id"] = current["id"] if current and own else None
-            if current and w.may(access.SEE_OTHER_PRINTS):
+            if current and (w.is_admin or w.may(access.SEE_OTHER_PRINTS)):
                 printer_state["owner"] = current.get("owner_username")
             printer_state["print_hidden"] = bool(printer_state["file"]) and not rights[access.SEE_OTHER_PRINTS]
             if printer_state["print_hidden"]:
@@ -991,7 +998,7 @@ async def reorder_queue(body: ReorderRequest, user: dict = Depends(current_user)
 
 
 @app.post("/queue/next", tags=["Queue"], summary="Send the next queued job to the printer (admin)")
-async def send_next_job(_admin: dict = Depends(require_admin)) -> dict[str, Any]:
+async def send_next_job(user: dict = Depends(require_admin)) -> dict[str, Any]:
     """
     Dispatch the next queued job to the printer. Called from Home Assistant
     with an admin's API token: `Authorization: Bearer pq_...`.
@@ -1006,7 +1013,7 @@ async def send_next_job(_admin: dict = Depends(require_admin)) -> dict[str, Any]
     if job["status"] == "error":
         raise HTTPException(status_code=502, detail=job.get("error", "Printer error"))
 
-    return {"success": True, "job": job}
+    return {"success": True, "job": present_job(job, user)}
 
 
 class UpdateMappingsRequest(BaseModel):
@@ -1042,7 +1049,7 @@ async def update_mappings(
     ).decode()
     db.update_raw_headers(job_id, raw_headers)
 
-    return {"updated": True, "job": db.get_job(job_id)}
+    return {"updated": True, "job": present_job(db.get_job(job_id), user)}
 
 
 @app.post("/queue/{job_id}/requeue", tags=["Queue"], summary="Move a job back to queued")
@@ -1052,7 +1059,7 @@ async def requeue_job(job_id: int, user: dict = Depends(current_user)) -> dict[s
     if job["status"] != "queued" and access.queue_full(who(user)):
         raise HTTPException(status_code=409, detail=access.queue_full_message(who(user)))
     db.requeue_job(job_id)
-    return {"requeued": True, "job": db.get_job(job_id)}
+    return {"requeued": True, "job": present_job(db.get_job(job_id), user)}
 
 
 @app.post("/queue/{job_id}/send", tags=["Queue"], summary="Immediately dispatch a specific job")
@@ -1083,13 +1090,15 @@ async def send_specific_job(job_id: int, user: dict = Depends(current_user)) -> 
     if job["status"] == "error":
         raise HTTPException(status_code=502, detail=job.get("error", "Printer error"))
 
-    return {"success": True, "job": job}
+    return {"success": True, "job": present_job(job, user)}
 
 
 @app.get("/queue/{job_id}/thumbnail", tags=["Queue"], summary="Thumbnail extracted from the job 3MF")
 async def job_thumbnail(job_id: int, user: dict = Depends(current_user)) -> Response:
     """Return the plate thumbnail PNG extracted from the job's .gcode.3mf."""
     job = owned_job(job_id, user)
+    if not access.sees_job(job, user):
+        raise HTTPException(status_code=403, detail=access.FORBIDDEN)
     gcode_path = job.get("gcode_path")
     if not gcode_path:
         raise HTTPException(status_code=404, detail="No file saved for this job")
