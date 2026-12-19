@@ -117,7 +117,7 @@ import os as _os
 
 app = FastAPI(
     title="AD5X Print Queue",
-    version="2.0.0",
+    version="2.1.1",
     description="""
 A self-hosted print queue proxy for the FlashForge AD5X with IFS.
 
