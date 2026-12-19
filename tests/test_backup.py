@@ -192,7 +192,7 @@ def test_import_old_pre_users_database(client, tmp_path):
 
 
 @pytest.mark.parametrize("entries,message", [
-    ({"uploads/1.body": b"x"}, "no queue.db"),
+    ({"uploads/1.body": b"x"}, "no queue.db at its top level (it has uploads/)"),
     ({"queue.db": b"not a database at all"}, "valid database"),
     ({"queue.db": b"", "../evil": b"x"}, "Unexpected file"),
     ({"queue.db": b"", "uploads/../../evil": b"x"}, "Unexpected file"),
@@ -222,3 +222,50 @@ def test_other_process_sees_swapped_database(data_dir):
     second = db.get_conn()
     assert second is not first
     assert second.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] == 2
+
+
+def _real_3mf():
+    """3MFs are zips themselves, stored as-is inside a backup."""
+    return _zip({"3D/3dmodel.model": os.urandom(50_000), "Metadata/plate_1.gcode": b"G28"})
+
+
+def _backup_with_3mfs(client):
+    job = _job_with_files(client.user["id"])
+    (Path(settings.UPLOAD_DIR) / f"{job['id']}.gcode.3mf").write_bytes(_real_3mf())
+    backup_zip, _ = _export(client)
+    # the end of the stored 3MF, i.e. its own end-of-zip record, falls inside the backup
+    end_of_3mf = backup_zip.index(b"PK\x05\x06") + 22
+    assert end_of_3mf < len(backup_zip) - 22
+    return backup_zip, end_of_3mf
+
+
+def test_cut_off_backup_says_incomplete_not_missing_queue_db(admin_client):
+    backup_zip, end_of_3mf = _backup_with_3mfs(admin_client)
+    # Cut just after the 3MF: zipfile opens it as the 3MF, which has no queue.db.
+    r = admin_client.post("/admin/import", content=backup_zip[:end_of_3mf + 100])
+    assert r.status_code == 400
+    assert "list of files at its end is missing" in r.json()["detail"] and "8898" in r.json()["detail"]
+    # Cut anywhere else: not a readable zip at all.
+    r = admin_client.post("/admin/import", content=backup_zip[: len(backup_zip) // 2])
+    assert r.status_code == 400
+    assert "incomplete" in r.json()["detail"]
+    assert admin_client.get("/auth/me").status_code == 200
+
+
+def test_short_upload_is_reported(admin_client):
+    backup_zip, _ = _export(admin_client)
+    r = admin_client.post("/admin/import", content=backup_zip,
+                          headers={"x-backup-size": str(len(backup_zip) + 5 * 1024 * 1024)})
+    assert r.status_code == 400
+    assert "cut off" in r.json()["detail"] and "8898" in r.json()["detail"]
+
+
+def test_import_backup_that_was_unzipped_and_zipped_again(admin_client):
+    backup_zip, _ = _backup_with_3mfs(admin_client)
+    with zipfile.ZipFile(io.BytesIO(backup_zip)) as zf:
+        entries = {f"printer-queue-backup/{i.filename}": zf.read(i) for i in zf.infolist()}
+    entries["__MACOSX/printer-queue-backup/._queue.db"] = b"junk"
+    entries["printer-queue-backup/.DS_Store"] = b"junk"
+    r = admin_client.post("/admin/import", content=_zip(entries))
+    assert r.status_code == 200, r.text
+    assert r.json()["files"] == 2

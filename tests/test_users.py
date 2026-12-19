@@ -299,6 +299,69 @@ def test_slicer_detail_is_redacted_for_other_users(admin_client, user_client, pr
     assert r.json()["code"] == 1
 
 
+# -- Admins and other users' prints -----------------------------------------
+
+def test_admin_sees_other_users_jobs_without_their_names(admin_client, user_client):
+    mine = add_job(admin_client.user["id"], "admin.gcode.3mf")
+    bobs = add_job(user_client.user["id"], "secret-gift.gcode.3mf")
+    jobs = {j["id"]: j for j in admin_client.get("/queue").json()["jobs"]}
+
+    assert jobs[mine["id"]]["filename"] == "admin.gcode.3mf" and jobs[mine["id"]]["hidden"] is False
+    hidden = jobs[bobs["id"]]
+    assert hidden["hidden"] is True
+    assert hidden["filename"] == "Another user's print"
+    assert hidden["owner_username"] == "bob"
+    assert hidden["raw_headers"] is None and hidden["gcode_path"] is None
+    assert "secret-gift" not in admin_client.get("/queue").text
+    assert admin_client.get(f"/queue/{bobs['id']}/thumbnail").status_code == 403
+
+    # Still a queue item the admin can manage.
+    admin_client.post("/queue/reorder", json={"order": [bobs["id"], mine["id"]]})
+    nxt = admin_client.get("/queue/status").json()["next_job"]
+    assert nxt["id"] == bobs["id"] and nxt["filename"] == "Another user's print"
+    r = admin_client.post(f"/queue/{bobs['id']}/mappings", json={"material_mappings": []})
+    assert r.status_code == 200 and r.json()["job"]["hidden"] is True
+    # Bob still sees his own job.
+    assert user_client.get("/queue").json()["jobs"][0]["filename"] == "secret-gift.gcode.3mf"
+    assert admin_client.delete(f"/queue/{bobs['id']}").status_code == 200
+
+
+def test_setting_lets_admins_see_other_users_prints(admin_client, user_client, printer):
+    assert admin_client.get("/admin/settings").json()["admins_see_other_prints"] is False
+    bobs = add_job(user_client.user["id"], "secret-gift.gcode.3mf")
+    _printing(bobs, printer)
+
+    p = admin_client.get("/queue/status").json()["printer"]
+    assert p["file"] == "Another user's print" and p["thumb_url"] == "" and p["print_hidden"] is True
+    assert p["owner"] == "bob"
+    # Hiding the name doesn't take the printer away from the admin.
+    assert p["can_control_print"] is True and p["has_camera"] is True and p["can_light"] is True
+    assert admin_client.get("/printer/thumbnail").status_code == 403
+    assert admin_client.get("/auth/me").json()["can"]["see_other_prints"] is False
+
+    r = admin_client.put("/admin/settings", json={"admins_see_other_prints": True})
+    assert r.json()["admins_see_other_prints"] is True
+    assert admin_client.get("/queue/status").json()["printer"]["file"] == "secret-gift.gcode.3mf"
+    assert admin_client.get("/queue").json()["jobs"][0]["filename"] == "secret-gift.gcode.3mf"
+    # Users still need the permission.
+    assert user_client.put("/admin/settings", json={"admins_see_other_prints": False}).status_code == 403
+
+
+def test_admin_sees_prints_started_on_the_printer(admin_client, printer):
+    printer["file"] = "started-on-the-touchscreen.gcode"
+    assert admin_client.get("/queue/status").json()["printer"]["file"] == "started-on-the-touchscreen.gcode"
+
+
+def test_printer_check_code_in_slicer_hides_other_users_print(admin_client, user_client, printer):
+    bobs = add_job(user_client.user["id"], "secret.gcode.3mf")
+    _printing(bobs, printer)
+    r = make_client().post("/detail", json={"serialNumber": settings.PRINTER_SERIAL, "checkCode": settings.PRINTER_CHECK_CODE})
+    assert r.json()["detail"]["printFileName"] == ""
+    bob_code = user_client.get("/auth/me").json()["slicer_code"]
+    r = make_client().post("/detail", json={"serialNumber": settings.PRINTER_SERIAL, "checkCode": bob_code})
+    assert r.json()["detail"]["printFileName"] == "secret.gcode.3mf"
+
+
 # -- Review follow-ups -------------------------------------------------------
 
 def test_admin_partial_reorder_never_shares_positions(admin_client):

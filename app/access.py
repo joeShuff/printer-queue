@@ -8,7 +8,10 @@ call instead of re-deriving the rules.
   if its filename still matches. Anyone else (and everyone, for a print
   started on the printer itself) is not its owner: they can't see its name
   or thumbnail, watch the camera, switch the light, or pause/cancel it.
-  Admins own every print.
+  Admins own every print, but by default they don't see the name or
+  picture of anyone else's print or queued job either (they still see its
+  owner and can manage it). The admins_see_other_prints setting turns that
+  off.
 - Admins can grant a regular user extra printer powers (PERMISSIONS). Admins
   have all of them. Five of them (ON_YOUR_OWN_PRINT) are things everyone may
   already do with their own print; granting one extends it to anyone's.
@@ -74,8 +77,18 @@ class Who:
     upload_limit: int = -1  # most queued jobs at once; -1 is unlimited
 
     def may(self, permission: str) -> bool:
-        """Granted this permission everywhere (admins have them all)."""
-        return self.is_admin or permission in self.permissions
+        """Granted this permission everywhere (admins have them all, see_other_prints only if the setting allows)."""
+        if self.is_admin:
+            return permission != SEE_OTHER_PRINTS or admins_see_other_prints()
+        return permission in self.permissions
+
+
+ADMINS_SEE_OTHER_PRINTS = "admins_see_other_prints"
+
+
+def admins_see_other_prints() -> bool:
+    """Whether admins see the names and pictures of other users' prints. Off by default."""
+    return users_db.get_setting(ADMINS_SEE_OTHER_PRINTS, "false") == "true"
 
 
 def who(user: dict[str, Any]) -> Who:
@@ -121,6 +134,34 @@ def owned_job(job_id: int, user: dict[str, Any]) -> dict[str, Any]:
     if not job or (not user["is_admin"] and job.get("owner_id") != user["id"]):
         raise HTTPException(status_code=404, detail="Job not found")
     return job
+
+
+HIDDEN_PRINT_NAME = "Another user's print"
+
+
+def sees_job(job: dict[str, Any], user: dict[str, Any]) -> bool:
+    """Whether this user may see the job's name and picture."""
+    return job.get("owner_id") == user["id"] or has(user, SEE_OTHER_PRINTS)
+
+
+def present_job(job: dict[str, Any] | None, user: dict[str, Any]) -> dict[str, Any] | None:
+    """
+    The job as this user may see it. Someone else's job keeps its place,
+    status, owner, timings and filament (so an admin can still manage it),
+    but loses its name and anything that carries it (`hidden: true`).
+    """
+    if job is None:
+        return None
+    if sees_job(job, user):
+        return {**job, "hidden": False}
+    return {
+        **job,
+        "filename": HIDDEN_PRINT_NAME,
+        "raw_headers": None,
+        "body_path": None,
+        "gcode_path": None,
+        "hidden": True,
+    }
 
 
 def queue_full(w: Who) -> bool:
@@ -181,10 +222,19 @@ def current_print_job(detail: dict) -> dict[str, Any] | None:
 
 
 def owns_current_print(w: Who, detail: dict) -> bool:
-    if w.is_admin:
-        return True
+    """The print's owner, or an admin (who may manage every print)."""
+    return w.is_admin or _started_current_print(w, detail)
+
+
+def _started_current_print(w: Who, detail: dict) -> bool:
+    """
+    Really the print's owner. For an admin, a print we can't trace to a
+    job (started on the printer itself) counts too: nobody else queued it.
+    """
     job = current_print_job(detail)
-    return bool(job and w.id is not None and job.get("owner_id") == w.id)
+    if job is None:
+        return w.is_admin
+    return w.id is not None and job.get("owner_id") == w.id
 
 
 async def owns_print_now(w: Who) -> bool:
@@ -197,14 +247,20 @@ def may(w: Who, permission: str, detail: dict) -> bool:
     The one rule for the printer: granted the permission, or (for the
     ON_YOUR_OWN_PRINT ones) the owner of the print on the bed.
     """
-    return w.may(permission) or (permission in ON_YOUR_OWN_PRINT and owns_current_print(w, detail))
+    if w.may(permission):
+        return True
+    if permission == SEE_OTHER_PRINTS:
+        return _started_current_print(w, detail)
+    return permission in ON_YOUR_OWN_PRINT and owns_current_print(w, detail)
 
 
 async def may_now(w: Who, permission: str) -> bool:
     """may() against the printer's live state, fetched only when it matters."""
     if w.may(permission):
         return True
-    return permission in ON_YOUR_OWN_PRINT and owns_current_print(w, await printer_link.detail())
+    if permission not in ON_YOUR_OWN_PRINT:
+        return False
+    return may(w, permission, await printer_link.detail())
 
 
 async def require_now(user: dict[str, Any], permission: str) -> None:
