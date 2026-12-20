@@ -102,7 +102,7 @@ TAGS = [
 ]
 
 from .threemf import extract_meta, extract_thumbnail
-from . import access, auth, db, printer_link, users_db
+from . import access, auth, camera, db, printer_link, users_db
 from .access import owned_job, present_job, queue_scope, who
 from .accounts import router as accounts_router
 from .backup import router as backup_router, sweeper as backup_sweeper
@@ -469,14 +469,31 @@ async def get_queue(include_deleted: bool = False, user: dict = Depends(current_
 # MJPEG camera stream relay
 # ---------------------------------------------------------------------------
 # The AD5X camera only accepts one connection at a time. We connect once and
-# fan the stream out to every client via per-client asyncio queues.
+# fan the stream out to every client via per-client asyncio queues. The relay
+# splits the upstream stream into JPEG frames (app/camera.py), so every viewer
+# gets the same boundary whatever the source, and a slow viewer (say, over HA
+# ingress) skips frames instead of being dropped.
 
 _stream_clients: set[asyncio.Queue] = set()
 # How often an open camera stream re-checks that its viewer may still watch.
 _CAMERA_RECHECK_SECONDS = 10
 _stream_task:    asyncio.Task | None = None
 _stream_url:     str | None = None
-_stream_content_type: str = "multipart/x-mixed-replace; boundary=boundarydonotcross"
+# Frames a viewer may fall behind by before it skips to the newest.
+_CLIENT_FRAME_BACKLOG = 2
+
+
+def _offer_frame(q: asyncio.Queue, frame: bytes) -> None:
+    """Queue a frame for one viewer, dropping its oldest if it is behind."""
+    while True:
+        try:
+            q.put_nowait(frame)
+            return
+        except asyncio.QueueFull:
+            try:
+                q.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
 
 
 async def _fetch_stream_url() -> str | None:
@@ -503,7 +520,7 @@ async def _stream_relay() -> None:
     Connect to the camera MJPEG stream once and broadcast each chunk
     to all connected client queues. Reconnects automatically on failure.
     """
-    global _stream_url, _stream_content_type
+    global _stream_url
 
     while True:
         if not _stream_clients:
@@ -527,25 +544,25 @@ async def _stream_relay() -> None:
                         await asyncio.sleep(5)
                         continue
 
-                    # Capture the real Content-Type so clients get the correct boundary
                     ct = resp.headers.get("Content-Type", "")
-                    if ct:
-                        _stream_content_type = ct
-                        log.info("Camera Content-Type: %s", ct)
+                    log.info("Camera Content-Type: %s", ct)
+                    parser = camera.MjpegParser(ct)
+                    frames_seen = 0
 
                     async for chunk in resp.content.iter_any():
                         if not chunk:
                             continue
-                        dead = set()
-                        for q in _stream_clients:
-                            try:
-                                q.put_nowait(chunk)
-                            except asyncio.QueueFull:
-                                dead.add(q)
-                        _stream_clients.difference_update(dead)
+                        for frame in parser.feed(chunk):
+                            if not frames_seen:
+                                log.info("Camera relay: first frame (%d bytes)", len(frame))
+                            frames_seen += 1
+                            for q in list(_stream_clients):
+                                _offer_frame(q, frame)
                         if not _stream_clients:
                             log.info("Camera relay: no clients, disconnecting")
                             return
+                    log.warning("Camera stream ended after %d frame(s) — reconnecting in 2s", frames_seen)
+                    await asyncio.sleep(2)
 
         except Exception as exc:
             log.warning("Camera relay disconnected (%s) — reconnecting in 2s", exc)
@@ -612,7 +629,7 @@ async def camera_stream(request: Request) -> StreamingResponse:
     user = current_user(request)
     await access.require_now(user, access.VIEW_CAMERA)
 
-    q: asyncio.Queue = asyncio.Queue(maxsize=60)
+    q: asyncio.Queue = asyncio.Queue(maxsize=_CLIENT_FRAME_BACKLOG)
     _stream_clients.add(q)
     _ensure_relay_running()
 
@@ -636,7 +653,7 @@ async def camera_stream(request: Request) -> StreamingResponse:
                     if not await still_allowed():
                         break
                     next_check = time.monotonic() + _CAMERA_RECHECK_SECONDS
-                yield chunk
+                yield camera.part(chunk)
         except (asyncio.TimeoutError, asyncio.CancelledError):
             pass
         finally:
@@ -644,7 +661,7 @@ async def camera_stream(request: Request) -> StreamingResponse:
 
     return StreamingResponse(
         generate(),
-        media_type=_stream_content_type,
+        media_type=camera.CONTENT_TYPE,
         headers={
             "Cache-Control":      "no-cache, no-store, must-revalidate",
             "Pragma":             "no-cache",

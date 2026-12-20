@@ -173,6 +173,7 @@ def _fake_relay(monkeypatch, before_frames=lambda: None):
     clients = set()
     monkeypatch.setattr(main, "_stream_clients", clients)
     monkeypatch.setattr(main, "_CAMERA_RECHECK_SECONDS", 0)
+    monkeypatch.setattr(main, "_CLIENT_FRAME_BACKLOG", 10)
 
     def relay():
         before_frames()
@@ -186,7 +187,10 @@ def test_open_stream_keeps_running_while_allowed(admin_client, user_client, prin
     _printing(add_job(admin_client.user["id"]), printer)
     _grant(admin_client, user_client, "view_camera")
     _fake_relay(monkeypatch)
-    assert user_client.get("/printer/stream").content == b"frame1frame2"
+    from app import camera
+    r = user_client.get("/printer/stream")
+    assert r.headers["content-type"] == camera.CONTENT_TYPE
+    assert r.content == camera.part(b"frame1") + camera.part(b"frame2")
 
 
 def test_open_stream_stops_when_camera_is_revoked(admin_client, user_client, printer, monkeypatch):
