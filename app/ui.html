@@ -532,6 +532,91 @@ function FilamentPicker({
 }
 
 // ── Printer Panel ─────────────────────────────────────────────────────────────
+// Home Assistant ingress drops the boundary from a multipart Content-Type,
+// so the browser can't play MJPEG from an <img>. Read the stream with fetch
+// instead and split the frames here: the server always uses the same boundary
+// and a Content-Length on every part.
+function CameraFeed() {
+  const [src, setSrc] = useState(null);
+  const [status, setStatus] = useState("Connecting…");
+
+  useEffect(() => {
+    let stopped = false, ctrl = null, retry = null, url = null;
+    const enc = new TextEncoder();
+    const DELIM = enc.encode("--printerqueueframe");
+    const find = (buf, pat, from) => {
+      outer: for (let i = from; i <= buf.length - pat.length; i++) {
+        for (let j = 0; j < pat.length; j++) if (buf[i + j] !== pat[j]) continue outer;
+        return i;
+      }
+      return -1;
+    };
+    const HEADER_END = enc.encode("\r\n\r\n");
+    const show = (frame) => {
+      const next = URL.createObjectURL(new Blob([frame], { type: "image/jpeg" }));
+      if (url) URL.revokeObjectURL(url);
+      url = next;
+      setSrc(next);
+      setStatus(null);
+    };
+    const run = async () => {
+      ctrl = new AbortController();
+      try {
+        const resp = await fetch(`${API}/printer/stream?parts=1`, { signal: ctrl.signal, cache: "no-store" });
+        if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+        const reader = resp.body.getReader();
+        let buf = new Uint8Array(0);
+        while (!stopped) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const joined = new Uint8Array(buf.length + value.length);
+          joined.set(buf); joined.set(value, buf.length);
+          buf = joined;
+          let latest = null;
+          for (;;) {
+            const start = find(buf, DELIM, 0);
+            if (start < 0) break;
+            const hend = find(buf, HEADER_END, start);
+            if (hend < 0) break;
+            const headers = new TextDecoder().decode(buf.subarray(start, hend));
+            const m = /content-length:\s*(\d+)/i.exec(headers);
+            if (!m) { buf = buf.subarray(hend + 4); continue; }
+            const bodyAt = hend + 4, end = bodyAt + parseInt(m[1], 10);
+            if (buf.length < end) { buf = buf.subarray(start); break; }
+            latest = buf.slice(bodyAt, end);
+            buf = buf.subarray(end);
+          }
+          if (latest) show(latest);
+        }
+      } catch (e) {
+        if (stopped) return;
+      }
+      if (!stopped) {
+        setStatus("Camera unavailable, retrying…");
+        retry = setTimeout(run, 5000);
+      }
+    };
+    run();
+    return () => {
+      stopped = true;
+      clearTimeout(retry);
+      if (ctrl) ctrl.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, []);
+
+  return (
+    <div style={{position:"relative",minHeight:src ? 0 : 120}}>
+      {src && <img src={src} alt="Printer camera"
+                   style={{width:"100%",display:"block",maxHeight:300,objectFit:"contain"}}/>}
+      {status && (
+        <div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center",
+                     color:"#9AA5B1",fontSize:12,lineHeight:1.4}}>{status}</div>
+      )}
+    </div>
+  );
+}
+
 function PrinterPanel({
   printer, loading, onControl, onRefresh, canTemperature, canFilament }) {
   const C = useC();
@@ -927,16 +1012,7 @@ function PrinterPanel({
                   borderRadius:8,overflow:"hidden",background:"#000",
                   border:`1px solid ${C.border}`,lineHeight:0,
                 }}>
-                  <img src={`${API}/printer/stream`}
-                       alt="Printer camera"
-                       style={{width:"100%",display:"block",maxHeight:300,objectFit:"contain"}}
-                       onLoad={e => { e.target.parentElement.style.display = ""; }}
-                       onError={e => {
-                         // Hide while the relay reconnects, then try again.
-                         const img = e.target;
-                         img.parentElement.style.display = "none";
-                         setTimeout(() => { if (img.isConnected) img.src = `${API}/printer/stream?retry=${Date.now()}`; }, 5000);
-                       }}/>
+                  <CameraFeed/>
                 </div>
               </div>
             )}
