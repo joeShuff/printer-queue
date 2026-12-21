@@ -71,3 +71,7 @@ Your queue, users, tokens and slicer check codes carry over with a backup:
 5. In OrcaSlicer, change the printer's IP to your HA host. Check codes stay the same.
 
 An admin can also import later from **Admin → Backup**, which replaces everything on this install.
+
+## Trying unreleased changes
+
+The **AD5X Print Queue (Edge)** add-on runs the latest `develop` branch, built on your machine. Add `https://github.com/joeShuff/printer-queue#develop` as a repository to get it, and see its documentation for how to update it and switch between the two.
