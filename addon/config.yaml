@@ -1,7 +1,7 @@
 ---
 name: "AD5X Print Queue"
 description: "Self-hosted print queue proxy for the FlashForge AD5X with IFS. Upload jobs from OrcaSlicer and manage the queue from a web UI accessible through Home Assistant."
-version: "2.1.1"
+version: "2.1.2"
 slug: "ad5x_print_queue"
 init: false
 

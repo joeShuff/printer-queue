@@ -930,7 +930,13 @@ function PrinterPanel({
                   <img src={`${API}/printer/stream`}
                        alt="Printer camera"
                        style={{width:"100%",display:"block",maxHeight:300,objectFit:"contain"}}
-                       onError={e => e.target.parentElement.style.display="none"}/>
+                       onLoad={e => { e.target.parentElement.style.display = ""; }}
+                       onError={e => {
+                         // Hide while the relay reconnects, then try again.
+                         const img = e.target;
+                         img.parentElement.style.display = "none";
+                         setTimeout(() => { if (img.isConnected) img.src = `${API}/printer/stream?retry=${Date.now()}`; }, 5000);
+                       }}/>
                 </div>
               </div>
             )}

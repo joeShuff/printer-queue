@@ -20,7 +20,8 @@ class Settings:
     # fetching the stream URL from the printer's /detail endpoint.
     # Useful for pointing at a Frigate/go2rtc restream that handles
     # the single-connection limitation externally.
-    # Example: http://frigate:8554/ad5x/camera or http://go2rtc:1984/stream.mjpeg
+    # Must be an HTTP MJPEG stream, not RTSP. Example (go2rtc, also inside
+    # Frigate): http://<host>:1984/api/stream.mjpeg?src=<camera>
     CAMERA_STREAM_URL: str | None = os.getenv("CAMERA_STREAM_URL") or None
 
 
