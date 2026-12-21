@@ -193,6 +193,17 @@ def test_open_stream_keeps_running_while_allowed(admin_client, user_client, prin
     assert r.content == camera.part(b"frame1") + camera.part(b"frame2")
 
 
+def test_ui_stream_is_octet_stream(admin_client, user_client, printer, monkeypatch):
+    """The web UI reads ?parts=1 with fetch, which survives HA ingress."""
+    from app import camera
+    _printing(add_job(admin_client.user["id"]), printer)
+    _grant(admin_client, user_client, "view_camera")
+    _fake_relay(monkeypatch)
+    r = user_client.get("/printer/stream?parts=1")
+    assert r.headers["content-type"] == "application/octet-stream"
+    assert r.content == camera.part(b"frame1") + camera.part(b"frame2")
+
+
 def test_open_stream_stops_when_camera_is_revoked(admin_client, user_client, printer, monkeypatch):
     _printing(add_job(admin_client.user["id"]), printer)
     _grant(admin_client, user_client, "view_camera")
