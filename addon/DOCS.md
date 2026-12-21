@@ -16,7 +16,7 @@ Adds the AD5X Print Queue as a native Home Assistant addon, accessible through t
 | `printer_ip` | ✅ | AD5X local IP — from Settings → Network → LAN Mode |
 | `printer_serial` | ✅ | Serial number from LAN mode screen |
 | `printer_check_code` | ✅ | Check code from LAN mode screen |
-| `camera_stream_url` | — | Override camera URL (e.g. go2rtc MJPEG endpoint) |
+| `camera_stream_url` | — | Override camera URL with an HTTP MJPEG stream, e.g. go2rtc or Frigate: `http://<host>:1984/api/stream.mjpeg?src=<camera>` (not an `rtsp://` URL) |
 
 ## Connecting OrcaSlicer
 
