@@ -971,7 +971,7 @@ async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
                 "cumulative_time":    detail.get("cumulativePrintTime", 0),
                 "firmware":           detail.get("firmwareVersion", ""),
                 "has_matl_station":   detail.get("hasMatlStation", False),
-                "current_slot":       await asyncio.to_thread(access.current_slot, detail),
+                "current_slot":       access.current_slot(detail),
                 "ifs_state_action":   detail.get("matlStationInfo", {}).get("stateAction", 0),
                 "ifs_state_step":     detail.get("matlStationInfo", {}).get("stateStep", 0),
                 "ifs_current_load_slot": detail.get("matlStationInfo", {}).get("currentLoadSlot", 0),

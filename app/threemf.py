@@ -7,10 +7,8 @@ Reads Metadata/slice_info.config (XML) for:
 """
 
 import re
-import threading
 import zipfile
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 
 
@@ -100,43 +98,3 @@ def extract_thumbnail(filepath: str | Path) -> bytes | None:
         pass
 
     return None
-
-
-_TOOL_CHANGE = re.compile(rb"^T(\d+)\b", re.MULTILINE)
-_tool_changes_lock = threading.Lock()
-
-
-def tool_changes(filepath: str | Path) -> tuple[tuple[float, int], ...]:
-    """
-    Every tool change in the sliced G-code, in order, as (how far through the
-    file it is, from 0 to 1, tool number). Empty if the file can't be read.
-    The whole file is read the first time (seconds for a big one), so call
-    this off the event loop.
-    """
-    path = Path(filepath)
-    try:
-        modified = path.stat().st_mtime_ns
-    except OSError:
-        return ()
-    with _tool_changes_lock:  # so that polls arriving together read it once
-        return _read_tool_changes(path, modified)
-
-
-@lru_cache(maxsize=4)
-def _read_tool_changes(path: Path, _modified: int) -> tuple[tuple[float, int], ...]:
-    try:
-        with zipfile.ZipFile(path, "r") as zf:
-            # A sliced export holds the G-code of one plate only.
-            plates = [i for i in zf.infolist() if re.fullmatch(r"metadata/plate_\d+\.gcode", i.filename.lower())]
-            if len(plates) != 1:
-                return ()
-            changes = []
-            offset = 0
-            with zf.open(plates[0]) as gcode:
-                while lines := gcode.readlines(1 << 20):
-                    block = b"".join(lines)
-                    changes += [(offset + m.start(), int(m[1])) for m in _TOOL_CHANGE.finditer(block)]
-                    offset += len(block)
-            return tuple((position / offset, tool) for position, tool in changes)
-    except Exception:
-        return ()
