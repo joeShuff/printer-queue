@@ -227,9 +227,10 @@ _PRINT_UNDER_WAY = {"printing", "heating", "calibrating", "calibrate_doing", "pa
 
 def current_slot(detail: dict) -> int | None:
     """
-    The IFS slot feeding the printer. The AD5X often reports slot 1 for the
-    first minutes of a print, sometimes for all of it, whichever slot it uses.
-    So during a print we sent, the slots the job is mapped to win.
+    The IFS slot feeding the printer, or None if we can't tell. The AD5X's own
+    value can't be used during a print: it is often 1 until the first filament
+    is loaded, and it doesn't follow colour changes. So during a print we
+    sent, go by the slots the job is mapped to.
     """
     reported = (detail.get("matlStationInfo") or {}).get("currentSlot")
     if str(detail.get("status", "")).lower() not in _PRINT_UNDER_WAY:
@@ -240,9 +241,9 @@ def current_slot(detail: dict) -> int | None:
     mappings = job["material_mappings"]  # sent by the slicer, so not to be trusted
     slots = {m["slotId"] for m in mappings if isinstance(m, dict) and m.get("slotId") in range(1, 5)} \
         if isinstance(mappings, list) else set()
-    if not slots or reported in slots:
+    if not slots:
         return reported
-    # Several slots and none of them reported: we can't tell which is in use.
+    # Several colours: nothing tells us which one is in use right now.
     return slots.pop() if len(slots) == 1 else None
 
 

@@ -23,8 +23,8 @@ def _detail(reported, status="printing", file="part.gcode.3mf"):
     ([2], 0, 2),
     ([2], 2, 2),
     ([2, 2], 1, 2),     # two tools fed from one slot
-    ([2, 3], 3, 3),     # multi-colour: the printer knows which is in use
-    ([2, 3], 1, None),  # ...unless it names a slot the job doesn't use
+    ([1, 3, 2], 1, None),  # multi-colour: the printer stays on the first slot
+    ([2, 3], 3, None),
     ([], 1, 1),
     (["x", None, 9], 1, 1),
 ])
