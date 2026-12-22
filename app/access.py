@@ -221,6 +221,31 @@ def current_print_job(detail: dict) -> dict[str, Any] | None:
     return None
 
 
+# Printer states in which a print is under way (compared in lower case).
+_PRINT_UNDER_WAY = {"printing", "heating", "calibrating", "calibrate_doing", "pausing", "pause", "paused"}
+
+
+def current_slot(detail: dict) -> int | None:
+    """
+    The IFS slot feeding the printer. The AD5X often reports slot 1 for the
+    first minutes of a print, sometimes for all of it, whichever slot it uses.
+    So during a print we sent, the slots the job is mapped to win.
+    """
+    reported = (detail.get("matlStationInfo") or {}).get("currentSlot")
+    if str(detail.get("status", "")).lower() not in _PRINT_UNDER_WAY:
+        return reported
+    job = current_print_job(detail)
+    if not job or not job["use_matl_station"]:
+        return reported
+    mappings = job["material_mappings"]  # sent by the slicer, so not to be trusted
+    slots = {m["slotId"] for m in mappings if isinstance(m, dict) and m.get("slotId") in range(1, 5)} \
+        if isinstance(mappings, list) else set()
+    if not slots or reported in slots:
+        return reported
+    # Several slots and none of them reported: we can't tell which is in use.
+    return slots.pop() if len(slots) == 1 else None
+
+
 def owns_current_print(w: Who, detail: dict) -> bool:
     """The print's owner, or an admin (who may manage every print)."""
     return w.is_admin or _started_current_print(w, detail)
