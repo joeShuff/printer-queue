@@ -24,6 +24,7 @@ from fastapi import HTTPException
 
 from . import db, printer_link, users_db
 from .config import settings
+from .threemf import tool_changes
 
 
 # -- Grantable permissions ----------------------------------------------------
@@ -230,7 +231,8 @@ def current_slot(detail: dict) -> int | None:
     The IFS slot feeding the printer, or None if we can't tell. The AD5X's own
     value can't be used during a print: it is often 1 until the first filament
     is loaded, and it doesn't follow colour changes. So during a print we
-    sent, go by the slots the job is mapped to.
+    sent, go by the slots the job is mapped to. May read the sliced file, so
+    call it off the event loop.
     """
     reported = (detail.get("matlStationInfo") or {}).get("currentSlot")
     if str(detail.get("status", "")).lower() not in _PRINT_UNDER_WAY:
@@ -239,12 +241,30 @@ def current_slot(detail: dict) -> int | None:
     if not job or not job["use_matl_station"]:
         return reported
     mappings = job["material_mappings"]  # sent by the slicer, so not to be trusted
-    slots = {m["slotId"] for m in mappings if isinstance(m, dict) and m.get("slotId") in range(1, 5)} \
-        if isinstance(mappings, list) else set()
+    slots = {m.get("toolId"): m["slotId"] for m in mappings
+             if isinstance(m, dict) and m.get("slotId") in range(1, 5)} if isinstance(mappings, list) else {}
     if not slots:
         return reported
-    # Several colours: nothing tells us which one is in use right now.
-    return slots.pop() if len(slots) == 1 else None
+    in_use = set(slots.values())
+    if len(in_use) > 1:
+        in_use = {slots.get(tool) for tool in _tools_in_use(job, detail)}
+    return in_use.pop() if len(in_use) == 1 else None
+
+
+def _tools_in_use(job: dict, detail: dict) -> set[int]:
+    """
+    The tools that could be printing now. The AD5X's progress is how far it
+    has read through the G-code, in whole percents rounded down, so compare it
+    with where the tool changes are. A percent with one change in it counts as
+    the new tool, because the change itself takes most of that time.
+    """
+    changes = tool_changes(job["gcode_path"]) if job["gcode_path"] else ()
+    percent = int((detail.get("printProgress") or 0) * 100 + 1e-6)
+    before = [tool for at, tool in changes if at * 100 < percent]
+    during = [tool for at, tool in changes if percent <= at * 100 < percent + 1]
+    if len(during) == 1 or not before:
+        return set(during)
+    return {before[-1], *during}
 
 
 def owns_current_print(w: Who, detail: dict) -> bool:
