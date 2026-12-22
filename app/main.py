@@ -613,7 +613,7 @@ async def camera_stream_debug(_admin: dict = Depends(require_admin)) -> dict[str
 
 
 @app.get("/printer/stream", tags=["Printer"], summary="MJPEG camera stream (multi-client relay)")
-async def camera_stream(request: Request) -> StreamingResponse:
+async def camera_stream(request: Request, parts: bool = False) -> StreamingResponse:
     """
     Relay the printer's MJPEG camera stream to multiple clients simultaneously.
     The camera only accepts one connection — this endpoint fans it out to all
@@ -623,6 +623,11 @@ async def camera_stream(request: Request) -> StreamingResponse:
     applications like PrinterGuard. Users can watch it during their own
     prints, or always if an admin granted `view_camera`. Apps that can't log
     in can pass an API token: `/printer/stream?token=pq_...`.
+
+    `?parts=1` sends the same bytes as `application/octet-stream`, for the
+    web UI, which splits the frames itself. Home Assistant ingress drops the
+    boundary from a multipart Content-Type (so an `<img>` can't play it) and
+    compresses multipart responses, but passes octet-stream through as is.
     """
     if not settings.PRINTER_IP:
         raise HTTPException(status_code=503, detail="Printer not configured")
@@ -661,7 +666,7 @@ async def camera_stream(request: Request) -> StreamingResponse:
 
     return StreamingResponse(
         generate(),
-        media_type=camera.CONTENT_TYPE,
+        media_type="application/octet-stream" if parts else camera.CONTENT_TYPE,
         headers={
             "Cache-Control":      "no-cache, no-store, must-revalidate",
             "Pragma":             "no-cache",
