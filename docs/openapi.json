@@ -3,7 +3,7 @@
   "info": {
     "title": "AD5X Print Queue",
     "description": "\nA self-hosted print queue proxy for the FlashForge AD5X with IFS.\n\nOrcaSlicer connects to this server instead of the printer directly.\nStatus and control requests are forwarded live to the real printer; uploads are intercepted and queued.\n\nUse `/queue/next` or per-job `/queue/{id}/send` to dispatch jobs when ready.\n\nEach user has their own queue. Every endpoint except `/health`, the `/auth/*`\nlogin endpoints and the FlashForge protocol endpoints needs a login: the UI's\nsession cookie, or an API token from your account sent as\n`Authorization: Bearer <token>`.\n",
-    "version": "2.1.2"
+    "version": "2.1.3"
   },
   "paths": {
     "/auth/state": {
