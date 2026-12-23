@@ -419,6 +419,14 @@ function ConnectionModal({
   );
 }
 
+// The material a tool was sliced for, if the slot holds a different one.
+// The slicer has no separate type for silk PLA, so a SILK slot suits a PLA file.
+function materialClash(job, toolId, slotMaterial) {
+  const base = m => { const n = (m||"").trim().toUpperCase(); return n === "SILK" ? "PLA" : n; };
+  const needs = job.tool_materials?.[toolId];
+  return needs && slotMaterial && base(needs) !== base(slotMaterial) ? needs : null;
+}
+
 // ── Filament Picker Modal ─────────────────────────────────────────────────────
 function FilamentPicker({
   job, liveSlots, onSave, onClose }) {
@@ -475,11 +483,13 @@ function FilamentPicker({
         <div style={{padding:"16px 20px",display:"flex",flexDirection:"column",gap:20}}>
           {tools.map(toolId => {
             const current = selections[toolId];
+            const needs   = job.tool_materials?.[toolId];
+            const clash   = current && materialClash(job, toolId, current.materialName);
             return (
               <div key={toolId}>
                 <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
                   <span style={{fontSize:12,fontWeight:500,color:C.textSec,textTransform:"uppercase",letterSpacing:"0.05em"}}>
-                    Tool {toolId}
+                    Tool {toolId}{needs ? ` · ${needs}` : ""}
                   </span>
                   {current && (
                     <div style={{display:"flex",alignItems:"center",gap:6,marginLeft:4}}>
@@ -510,13 +520,18 @@ function FilamentPicker({
                             </svg>}
                           </div>
                           <div style={{fontSize:11,fontWeight:500,color:C.textPri}}>Slot {slot.slotId}</div>
-                          <div style={{fontSize:11,color:C.textMuted}}>{slot.hasFilament ? slot.materialName : "Empty"}</div>
+                          <div style={{fontSize:11,color:slot.hasFilament && materialClash(job, toolId, slot.materialName) ? C.warning : C.textMuted}}>{slot.hasFilament ? slot.materialName : "Empty"}</div>
                         </button>
                       );
                     })}
                   </div>
                 ) : (
                   <div style={{fontSize:13,color:C.textMuted,padding:"8px 0"}}>Printer offline — slot data unavailable</div>
+                )}
+                {clash && (
+                  <div role="alert" style={{fontSize:12,color:C.warning,marginTop:8}}>
+                    Sliced for {clash}, but slot {current.slotId} holds {current.materialName}.
+                  </div>
                 )}
               </div>
             );
@@ -1090,6 +1105,7 @@ function JobCard({
   job, onDelete, onRequeue, onSend, onChangeMappings, liveSlots, isNext, showOwner }) {
   const C = useC();
   const mappings   = job.material_mappings || [];
+  const clashes    = mappings.filter(m => materialClash(job, m.toolId, m.materialName));
   const thumbUrl   = `${API}/queue/${job.id}/thumbnail`;
   // Someone else's job: the server hides its name and picture.
   const hidden     = !!job.hidden;
@@ -1229,6 +1245,18 @@ function JobCard({
                 <span style={{color:C.textPri,fontWeight:500}}>S{m.slotId}</span>
                 <span style={{color:C.textMuted}}>{m.materialName}</span>
               </div>
+            ))}
+          </div>
+        )}
+
+        {/* Slot holds a different material than the file was sliced for */}
+        {isQueued && clashes.length > 0 && (
+          <div role="alert" style={{
+            margin:"0 14px 12px",padding:"10px 14px",
+            borderRadius:6,background:C.warningBg,color:C.warning,fontSize:12,
+          }}>
+            {clashes.map(m => (
+              <div key={m.toolId}>T{m.toolId} was sliced for {materialClash(job, m.toolId, m.materialName)}, but slot {m.slotId} holds {m.materialName}.</div>
             ))}
           </div>
         )}
