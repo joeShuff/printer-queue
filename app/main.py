@@ -101,7 +101,7 @@ TAGS = [
     {"name": "Admin",   "description": "Users and server settings (admin only)"},
 ]
 
-from .threemf import extract_meta, extract_thumbnail
+from .threemf import extract_meta, extract_thumbnail, extract_tool_materials
 from . import access, auth, camera, db, printer_link, users_db
 from .access import owned_job, present_job, queue_scope, who
 from .accounts import router as accounts_router
@@ -458,7 +458,12 @@ async def get_queue(include_deleted: bool = False, user: dict = Depends(current_
                 slot = live_slots.get(int(m.get("slotId", -1)))
                 if slot:
                     m["slotMaterialColor"] = slot.get("materialColor", m.get("slotMaterialColor"))
-                    m["materialName"] = slot.get("materialType", m.get("materialName"))
+                    m["materialName"] = slot.get("materialName") or m.get("materialName")
+
+    # What the file was sliced for, so the UI can warn when a slot holds something else.
+    for job in jobs:
+        if job["status"] == "queued":
+            job["tool_materials"] = extract_tool_materials(job.get("gcode_path"))
 
     jobs = [present_job(j, user) for j in jobs]
     return {"jobs": jobs, "count": len(jobs)}

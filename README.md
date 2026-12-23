@@ -185,7 +185,7 @@ Each user's check code is personal: it's how an upload lands in the right queue.
 <!-- screenshot: screenshots/filament-picker.png -->
 > _Screenshot: filament picker modal showing live IFS slot colours_
 
-Click **Filament** on any queued multi-tool job to open the picker. It shows your currently loaded spools (fetched live from the printer) and lets you reassign which physical slot each slicer tool uses. Save before dispatching.
+Click **Filament** on any queued multi-tool job to open the picker. It shows your currently loaded spools (fetched live from the printer) and lets you reassign which physical slot each slicer tool uses. Save before dispatching. If a slot holds a different material than the file was sliced for, the picker and the job card say so.
 
 ---
 

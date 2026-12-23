@@ -7,6 +7,7 @@ Reads Metadata/slice_info.config (XML) for:
 """
 
 import re
+from functools import lru_cache
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,35 @@ def _parse(xml: str) -> ThreeMFMeta:
         meta.total_layers = max(int(end) for _, end in ranges) + 1
 
     return meta
+
+
+def extract_tool_materials(filepath: str | Path | None) -> dict[int, str]:
+    """
+    The material each tool was sliced for, e.g. {0: "PLA", 1: "PETG"}, from
+    <filament id="1" type="PLA" .../> in slice_info.config (ids start at 1,
+    tools at 0). Empty if the file doesn't say.
+    """
+    if not filepath or ".3mf" not in Path(filepath).name.lower():
+        return {}
+    try:
+        return dict(_tool_materials(str(filepath), Path(filepath).stat().st_mtime_ns))
+    except (OSError, zipfile.BadZipFile):
+        return {}
+
+
+@lru_cache(maxsize=256)
+def _tool_materials(filepath: str, _mtime: int) -> dict[int, str]:
+    """Cached, because the queue is polled every few seconds."""
+    with zipfile.ZipFile(filepath) as zf:
+        name = next((n for n in zf.namelist() if n.lower() == "metadata/slice_info.config"), None)
+        xml = zf.read(name).decode("utf-8", errors="replace") if name else ""
+    materials = {}
+    for tag in re.findall(r"<filament\s[^>]*>", xml):
+        fid = re.search(r'\bid=["\'](\d+)["\']', tag)
+        ftype = re.search(r'\btype=["\']([^"\']+)["\']', tag)
+        if fid and ftype:
+            materials[int(fid.group(1)) - 1] = ftype.group(1).strip()
+    return materials
 
 
 def extract_thumbnail(filepath: str | Path) -> bytes | None:
