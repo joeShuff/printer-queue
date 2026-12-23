@@ -967,6 +967,10 @@ async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
                 "door_open":          detail.get("doorStatus", "close") == "open",
                 "has_camera":         bool(settings.CAMERA_STREAM_URL or detail.get("cameraStreamUrl")),
                 "estimated_right_len": detail.get("estimatedRightLen", 0),
+                # Grams for the whole print, not what's left.
+                "print_weight":       detail.get("estimatedRightWeight", 0),
+                # None if the printer doesn't report its extruder sensor.
+                "extruder_has_filament": detail.get("hasRightFilament"),
                 "cumulative_filament": detail.get("cumulativeFilament", 0),
                 "cumulative_time":    detail.get("cumulativePrintTime", 0),
                 "firmware":           detail.get("firmwareVersion", ""),

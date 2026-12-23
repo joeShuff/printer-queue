@@ -1054,7 +1054,9 @@ function PrinterPanel({
                 {label:"Chamber fan",   value: printer?.chamber_fan!=null ? `${printer.chamber_fan}%` : "—"},
                 {label:"Z offset",      value: printer?.z_offset!=null ? `${printer.z_offset}mm` : "—"},
                 {label:"Door",          value: printer?.door_open ? "Open" : "Closed"},
-                {label:"Filament left", value: printer?.estimated_right_len ? `${Math.round(printer.estimated_right_len)}mm` : "—"},
+                {label:"Print weight",  value: printer?.print_weight ? `${printer.print_weight.toFixed(1)}g` : "—"},
+                ...(printer?.extruder_has_filament == null ? [] :
+                  [{label:"Extruder",   value: printer.extruder_has_filament ? "Filament in" : "No filament"}]),
                 {label:"Lifetime filament", value: printer?.cumulative_filament ? `${(printer.cumulative_filament/1000).toFixed(1)}m` : "—"},
                 {label:"Firmware",      value: printer?.firmware},
               ].map(s => (
