@@ -677,6 +677,11 @@ function AdjustPrintModal({
   );
 }
 
+// The printer's IFS state numbers (stateAction, stateStep), as FlashForge's
+// slicer names them. 4 printing, 5 busy and 6 paused aren't filament operations.
+const IFS_OPERATIONS = {1:"Loading filament", 2:"Unloading filament", 3:"Cancelling"};
+const IFS_STEPS = {1:"heating", 2:"pushing filament", 3:"purging old filament", 4:"cutting filament", 5:"retracting filament", 6:"complete"};
+
 function PrinterPanel({
   printer, loading, onControl, onRefresh, canTemperature, canFilament }) {
   const C = useC();
@@ -711,6 +716,9 @@ function PrinterPanel({
   const currentSlot = printer?.current_slot;
   const slotInfos   = printer?.slot_infos ?? [];
   const activeSlot  = slotInfos.find(s => s.slotId === currentSlot);
+  const ifsOperation = IFS_OPERATIONS[printer?.ifs_state_action];
+  const ifsStep      = IFS_STEPS[printer?.ifs_state_step];
+  const canCancelIfs = [1,2].includes(Number(printer?.ifs_state_action));
   const [slotDrafts, setSlotDrafts] = useState({});
   const [filamentBusy, setFilamentBusy] = useState(null);
   const [filamentMessage, setFilamentMessage] = useState("");
@@ -981,7 +989,7 @@ function PrinterPanel({
         {/* Filament management */}
         {showFilament && canFilament && printer?.has_matl_station && (
           <Modal title="Filament management" maxWidth={560} onClose={() => setShowFilament(false)}
-                 subtitle={<Chip label={Number(printer?.ifs_state_action||0) ? "IFS busy" : filamentAvailable ? "Ready" : "Printer busy"} color={filamentAvailable?C.success:C.warning} />}>
+                 subtitle={<Chip label={ifsOperation ? "IFS busy" : filamentAvailable ? "Ready" : "Printer busy"} color={filamentAvailable?C.success:C.warning} />}>
           <div style={{padding:"16px 20px"}}>
             <div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:10}}>
               {slotInfos.map(slot => {
@@ -1018,10 +1026,10 @@ function PrinterPanel({
                 );
               })}
             </div>
-            {Number(printer?.ifs_state_action||0)>0 && (
+            {ifsOperation && (
               <div style={{display:"flex",alignItems:"center",gap:8,marginTop:10}}>
-                <span style={{fontSize:12,color:C.warning,flex:1}}>IFS operation in progress · step {printer?.ifs_state_step ?? 0}</span>
-                <Btn size="sm" variant="danger" onClick={()=>{if(confirm("Cancel the current filament operation?")) filamentRequest("action",{slot:0,action:"cancel"});}}>Cancel</Btn>
+                <span style={{fontSize:12,color:C.warning,flex:1}}>{ifsOperation}{ifsStep ? ` · ${ifsStep}` : ""}</span>
+                {canCancelIfs && <Btn size="sm" variant="danger" onClick={()=>{if(confirm("Cancel the current filament operation?")) filamentRequest("action",{slot:0,action:"cancel"});}}>Cancel</Btn>}
               </div>
             )}
             {filamentMessage && <div style={{fontSize:12,color:filamentMessage.toLowerCase().includes("failed")||filamentMessage.toLowerCase().includes("error")?C.error:C.textSec,marginTop:8}}>{filamentMessage}</div>}
