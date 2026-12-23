@@ -628,6 +628,10 @@ function PrinterPanel({
   const printing = state?.toLowerCase() === "printing";
   const paused   = state?.toLowerCase() === "pause" || state?.toLowerCase() === "paused";
   const active   = printing || paused;
+  // The printer keeps the file name through heating, pausing and errors too,
+  // so only these two states mean the print is over.
+  const completed = state?.toLowerCase() === "completed";
+  const cancelled = state?.toLowerCase() === "cancel";
   // Someone else's print: name and thumbnail are hidden by the server.
   const othersPrint = !!printer?.print_hidden;
   const canControl  = printer?.can_control_print !== false;
@@ -867,9 +871,9 @@ function PrinterPanel({
         </div>
 
         {/* Clear platform */}
-        {!active && printer?.file && canClearBed && (
+        {(completed || cancelled) && printer?.file && canClearBed && (
           <div style={{padding:"12px 16px",display:"flex",alignItems:"center",gap:12,borderTop:`1px solid ${C.border}`,background:C.successBg}}>
-            <span style={{fontSize:13,color:C.success,flex:1}}>Print complete — bed clear?</span>
+            <span style={{fontSize:13,color:C.success,flex:1}}>{cancelled ? "Print cancelled" : "Print complete"} — bed clear?</span>
             <Btn onClick={() => onControl("stateCtrl_cmd",{action:"setClearPlatform"})} variant="primary" size="sm">
               Clear platform
             </Btn>
