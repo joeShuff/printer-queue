@@ -866,6 +866,11 @@ async def configure_filament(
     return {"success": True, "slot": body.slot, "material_name": material, "color": colour}
 
 
+# matlStationInfo.stateAction, from FlashForge's slicer: 0 idle, 1 loading,
+# 2 unloading, 3 cancelling, 4 printing, 5 busy, 6 paused.
+IFS_LOADING, IFS_UNLOADING = 1, 2
+
+
 @app.post("/printer/filaments/action", tags=["Printer"], summary="Load, unload, or cancel an IFS operation")
 async def filament_action(
     body: FilamentActionRequest, _user: dict = Depends(require_permission(access.CHANGE_FILAMENT))
@@ -894,8 +899,9 @@ async def filament_action(
     matl = detail.get("matlStationInfo", {})
     state_action = int(matl.get("stateAction", 0) or 0)
     if action == "cancel":
-        if state_action == 0:
-            raise HTTPException(status_code=409, detail="There is no IFS operation to cancel")
+        # Anything else, such as 4 (printing), isn't a load or unload to cancel.
+        if state_action not in (IFS_LOADING, IFS_UNLOADING):
+            raise HTTPException(status_code=409, detail="There is no load or unload to cancel")
     else:
         if status not in {"ready", "idle", "completed", "cancel"}:
             raise HTTPException(status_code=409, detail="Filament actions require an idle printer")
