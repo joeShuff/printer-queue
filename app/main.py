@@ -109,6 +109,7 @@ from .backup import router as backup_router, sweeper as backup_sweeper
 from .auth import current_user, require_admin, require_permission
 from .filament_colours import AD5X_PALETTE, snap_to_ad5x_palette
 from .config import settings
+from .printer_errors import describe
 from .version import __version__
 
 logging.basicConfig(level=logging.INFO)
@@ -760,6 +761,33 @@ async def printer_control(body: ControlRequest, user: dict = Depends(current_use
     return JSONResponse(result)
 
 
+@app.post("/printer/error/dismiss", tags=["Printer"], summary="Dismiss the error the printer is showing")
+async def dismiss_printer_error(user: dict = Depends(current_user)) -> dict[str, Any]:
+    """
+    Clear the printer's current error, as FlashForge's slicer does. For the
+    print's owner, admins, and users granted `control_prints`.
+
+    Codes we can't explain are refused: some of them ask a question that has
+    to be answered on the printer.
+    """
+    detail = await printer_link.detail()
+    if not access.may(who(user), access.CONTROL_PRINTS, detail):
+        raise HTTPException(status_code=403, detail=access.FORBIDDEN)
+    code = detail.get("errorCode", "")
+    if not code:
+        raise HTTPException(status_code=409, detail="The printer isn't showing an error")
+    if describe(code) is None:
+        raise HTTPException(status_code=409, detail=f"Dismiss {code} on the printer's own screen")
+    # The firmware only clears the error if the code still matches.
+    result = await printer_link.proxy("/control", {
+        **printer_link.printer_auth(),
+        "payload": {"cmd": "errorCodeCtrl_cmd", "args": {"action": "clearErrorCode", "errorCode": code}},
+    })
+    if result.get("code") != 0:
+        raise HTTPException(status_code=502, detail=result.get("message", "Printer didn't dismiss the error"))
+    return {"success": True, "error_code": code}
+
+
 @app.post("/printer/temperature", tags=["Printer"], summary="Set bed and nozzle target temperatures")
 async def set_printer_temperature(
     body: TemperatureControlRequest, _user: dict = Depends(require_permission(access.SET_TEMPERATURE))
@@ -964,6 +992,7 @@ async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
                 "light":              detail.get("lightStatus", "close"),
                 "z_offset":           detail.get("zAxisCompensation", 0),
                 "error_code":         detail.get("errorCode", ""),
+                "error":              describe(detail.get("errorCode", "")),
                 "door_open":          detail.get("doorStatus", "close") == "open",
                 "has_camera":         bool(settings.CAMERA_STREAM_URL or detail.get("cameraStreamUrl")),
                 "estimated_right_len": detail.get("estimatedRightLen", 0),
