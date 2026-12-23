@@ -221,6 +221,28 @@ def current_print_job(detail: dict) -> dict[str, Any] | None:
     return None
 
 
+def current_slot(detail: dict) -> int | None:
+    """
+    The IFS slot feeding the printer, or None if we don't know. The AD5X's own
+    value can't be used during a print: it is often 1 until the first filament
+    is loaded, and it has been seen to stay put through colour changes. So a
+    print we sent to one slot shows that slot, and one sent to several shows
+    none.
+    """
+    reported = (detail.get("matlStationInfo") or {}).get("currentSlot")
+    if not printer_link.print_under_way(detail):
+        return reported
+    job = current_print_job(detail)
+    if not job or not job["use_matl_station"]:
+        return reported
+    mappings = job["material_mappings"]  # sent by the slicer, so not to be trusted
+    slots = {m["slotId"] for m in mappings
+             if isinstance(m, dict) and m.get("slotId") in range(1, 5)} if isinstance(mappings, list) else set()
+    if not slots:
+        return reported
+    return slots.pop() if len(slots) == 1 else None
+
+
 def owns_current_print(w: Who, detail: dict) -> bool:
     """The print's owner, or an admin (who may manage every print)."""
     return w.is_admin or _started_current_print(w, detail)
