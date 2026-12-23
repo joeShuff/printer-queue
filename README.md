@@ -66,6 +66,7 @@ The server acts as a **transparent proxy** between OrcaSlicer and your printer:
 - 🖼️ **Model thumbnails** — extracted from `.gcode.3mf`, correct plate selected automatically
 - ✏️ **Change filament** — reassign IFS slots on queued jobs before dispatch
 - ⏸️ **Printer controls** — pause, resume, cancel, clear platform, light toggle
+- 🩺 **Readable printer errors** — what an error code means, a link to the fix, and a Dismiss button
 - 📱 **Mobile-friendly UI** — responsive layout
 - 🔄 **Per-job actions** — Send Now, Requeue, Remove
 - 🐳 **Docker** — single container, multi-arch (`amd64` + `arm64`)
