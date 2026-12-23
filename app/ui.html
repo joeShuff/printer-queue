@@ -617,6 +617,66 @@ function CameraFeed() {
   );
 }
 
+// Speed, Z offset and fans for the running print. The buttons only change the
+// draft; nothing reaches the printer until Set is pressed.
+const ADJUSTMENTS = [
+  {key:"speed",       label:"Speed",       unit:"%",   step:10,    min:50, max:150},
+  {key:"z_offset",    label:"Z offset",    unit:" mm", step:0.025, min:-5, max:5, digits:3},
+  {key:"cooling_fan", label:"Cooling fan", unit:"%",   step:10,    min:0,  max:100},
+  {key:"chamber_fan", label:"Chamber fan", unit:"%",   step:10,    min:0,  max:100},
+];
+
+function AdjustPrintModal({
+  printer, printing, onRefresh, onClose }) {
+  const C = useC();
+  const live = {speed:printer?.print_speed, z_offset:printer?.z_offset, cooling_fan:printer?.cooling_fan, chamber_fan:printer?.chamber_fan};
+  const [drafts, setDrafts]   = useState({});
+  const [busy, setBusy]       = useState(null);
+  const [message, setMessage] = useState(null);
+
+  async function apply(a, value) {
+    setBusy(a.key); setMessage(null);
+    try {
+      await api("/printer/adjust", {method:"POST", body:{[a.key]: value}});
+      setMessage({text:`${a.label} set to ${value.toFixed(a.digits||0)}${a.unit}`});
+      if (onRefresh) await onRefresh();
+      setDrafts(d => { const next = {...d}; delete next[a.key]; return next; });
+    } catch (e) { setMessage({text:e.message, error:true}); }
+    finally { setBusy(null); }
+  }
+
+  return (
+    <Modal title="Adjust print" maxWidth={420} onClose={onClose}>
+      <div style={{padding:"8px 20px 16px"}}>
+        {ADJUSTMENTS.map(a => {
+          const current = Number(live[a.key] ?? 0);
+          const value   = drafts[a.key] ?? current;
+          const move = dir => setDrafts(d => ({...d,
+            [a.key]: Number(Math.min(a.max, Math.max(a.min, value + dir*a.step)).toFixed(3))}));
+          const changed = drafts[a.key] != null && Math.abs(value - current) > 0.0005;
+          return (
+            <div key={a.key} style={{display:"flex",alignItems:"center",gap:8,padding:"10px 0",borderBottom:`1px solid ${C.border}`}}>
+              <span style={{flex:1,fontSize:13}}>{a.label}</span>
+              <Btn size="sm" disabled={!printing || value<=a.min} onClick={()=>move(-1)} aria-label={`Lower ${a.label}`}>−</Btn>
+              <span style={{minWidth:74,textAlign:"center",fontSize:13,fontWeight:500,color:changed?C.teal:C.textPri,fontFamily:"'IBM Plex Mono',monospace"}}>
+                {value.toFixed(a.digits||0)}{a.unit}
+              </span>
+              <Btn size="sm" disabled={!printing || value>=a.max} onClick={()=>move(1)} aria-label={`Raise ${a.label}`}>+</Btn>
+              <Btn size="sm" variant="primary" disabled={!printing || !changed || !!busy} loading={busy===a.key}
+                   onClick={()=>apply(a, value)} aria-label={`Set ${a.label}`}>Set</Btn>
+            </div>
+          );
+        })}
+        {message && <div role="status" style={{fontSize:12,color:message.error?C.error:C.success,marginTop:10}}>{message.text}</div>}
+        <div style={{fontSize:11,color:C.textMuted,marginTop:10}}>
+          {printing ? "A lower Z offset moves the nozzle closer to the bed. The sliced file can change the fans again later in the print."
+                    : "These can only be changed while printing."}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 // The printer's IFS state numbers (stateAction, stateStep), as FlashForge's
 // slicer names them. 4 printing, 5 busy and 6 paused aren't filament operations.
 const IFS_OPERATIONS = {1:"Loading filament", 2:"Unloading filament", 3:"Cancelling"};
@@ -627,6 +687,7 @@ function PrinterPanel({
   const C = useC();
   const [expanded, setExpanded] = useState(false);
   const [showConn, setShowConn] = useState(false);
+  const [showAdjust, setShowAdjust] = useState(false);
 
   const state    = printer?.state ?? "—";
   const sc       = printer_state_color(state, C);
@@ -727,6 +788,9 @@ function PrinterPanel({
   return (
     <>
       {showConn && <ConnectionModal onClose={() => setShowConn(false)}/>}
+      {showAdjust && canControl && (
+        <AdjustPrintModal printer={printer} printing={printing} onRefresh={onRefresh} onClose={() => setShowAdjust(false)}/>
+      )}
       <div className="elev-1" style={{background:C.surface,borderRadius:10,overflow:"hidden"}}>
 
         {/* Header bar */}
@@ -861,6 +925,7 @@ function PrinterPanel({
             </>
           )}
           <div style={{marginLeft:"auto",display:"flex",gap:8,flexWrap:"wrap"}}>
+            {printing && canControl && <Btn onClick={() => setShowAdjust(true)} variant="default" size="sm">Adjust</Btn>}
             {canTemperature && <Btn onClick={() => setShowTemps(true)} variant="default" size="sm">Temperature</Btn>}
             {canFilament && printer?.has_matl_station && (
               <Btn onClick={() => setShowFilament(true)} variant="default" size="sm">Filament</Btn>

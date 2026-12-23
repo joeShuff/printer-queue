@@ -40,7 +40,7 @@ LIGHT = "light"
 # What an admin can grant a regular user, in the order the admin UI lists them.
 PERMISSIONS: dict[str, str] = {
     CLEAR_BED:       "Mark the bed as cleared after anyone's print",
-    CONTROL_PRINTS:  "Pause, resume or cancel anyone's print",
+    CONTROL_PRINTS:  "Pause, resume, cancel or adjust anyone's print",
     SEE_OTHER_PRINTS: "See the name, picture and owner of anyone's print",
     VIEW_CAMERA:     "Watch the camera during anyone's print",
     LIGHT:           "Switch the light during anyone's print",
@@ -280,6 +280,7 @@ def print_rights(w: Who, detail: dict) -> dict[str, bool]:
 _COMMAND_PERMISSIONS: dict[str, str] = {
     "lightControl_cmd":   LIGHT,
     "jobCtl_cmd":         CONTROL_PRINTS,
+    "printerCtl_cmd":     CONTROL_PRINTS,
     "temperatureCtl_cmd": SET_TEMPERATURE,
     "msConfig_cmd":       CHANGE_FILAMENT,
     "ms_cmd":             CHANGE_FILAMENT,

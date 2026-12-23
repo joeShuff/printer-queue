@@ -88,6 +88,14 @@ class TemperatureControlRequest(BaseModel):
     bed_temp: int | None = None
     nozzle_temp: int | None = None
 
+
+class PrintAdjustRequest(BaseModel):
+    """Omitted values are left as they are. The limits are FlashForge's slicer's."""
+    speed: int | None = Field(None, ge=50, le=150, description="Percent")
+    z_offset: float | None = Field(None, ge=-5, le=5, description="mm")
+    cooling_fan: int | None = Field(None, ge=0, le=100, description="Percent")
+    chamber_fan: int | None = Field(None, ge=0, le=100, description="Percent")
+
 # ---------------------------------------------------------------------------
 # Tags for grouping endpoints in Swagger UI
 # ---------------------------------------------------------------------------
@@ -758,6 +766,46 @@ async def printer_control(body: ControlRequest, user: dict = Depends(current_use
         },
     })
     return JSONResponse(result)
+
+
+# printerCtl_cmd takes every value at once; this one means "leave it as it is".
+_NO_CHANGE = -200
+# A mistyped Z offset can drive the nozzle into the bed, so move it a little at a time.
+_MAX_Z_STEP = 0.5
+
+
+@app.post("/printer/adjust", tags=["Printer"], summary="Change speed, Z offset or fans during a print")
+async def adjust_print(body: PrintAdjustRequest, user: dict = Depends(current_user)) -> dict[str, Any]:
+    """
+    Adjust the running print. For its owner, admins, and users granted
+    `control_prints`. The Z offset may move by at most 0.5 mm per request.
+    """
+    changes = body.model_dump(exclude_none=True)
+    if not changes:
+        raise HTTPException(status_code=422, detail="Set at least one value")
+
+    detail = await printer_link.detail()
+    if not access.may(who(user), access.CONTROL_PRINTS, detail):
+        raise HTTPException(status_code=403, detail=access.FORBIDDEN)
+    if str(detail.get("status", "")).lower() != "printing":
+        raise HTTPException(status_code=409, detail="These can only be changed while printing")
+    if body.z_offset is not None:
+        current = float(detail.get("zAxisCompensation") or 0)
+        if abs(body.z_offset - current) > _MAX_Z_STEP + 1e-6:
+            raise HTTPException(status_code=422, detail=f"Change the Z offset by at most {_MAX_Z_STEP} mm at a time")
+
+    result = await printer_link.proxy("/control", {
+        **printer_link.printer_auth(),
+        "payload": {"cmd": "printerCtl_cmd", "args": {
+            "zAxisCompensation": changes.get("z_offset", _NO_CHANGE),
+            "speed":             changes.get("speed", _NO_CHANGE),
+            "chamberFan":        changes.get("chamber_fan", _NO_CHANGE),
+            "coolingFan":        changes.get("cooling_fan", _NO_CHANGE),
+        }},
+    })
+    if result.get("code") != 0:
+        raise HTTPException(status_code=502, detail=result.get("message", "Printer rejected the change"))
+    return {"success": True, **changes}
 
 
 @app.post("/printer/temperature", tags=["Printer"], summary="Set bed and nozzle target temperatures")
