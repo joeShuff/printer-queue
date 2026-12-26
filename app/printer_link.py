@@ -48,19 +48,24 @@ def _log_station(result: Any) -> None:
                  detail.get("printProgress"), detail.get("status"), *station)
 
 
-async def proxy(path: str, body: dict) -> dict:
-    url = f"{PRINTER_BASE}{path}"
+async def fetch(path: str, body: dict) -> dict:
+    """POST to the printer. Raises aiohttp's own errors if it can't be reached."""
     timeout = aiohttp.ClientTimeout(total=10)
-    try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(url, json=body) as resp:
-                result = await resp.json(content_type=None)
-    except aiohttp.ClientError as exc:
-        log.error("Proxy to %s failed: %s", url, exc)
-        raise HTTPException(status_code=502, detail=f"Printer unreachable: {exc}")
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(f"{PRINTER_BASE}{path}", json=body) as resp:
+            result = await resp.json(content_type=None)
     if path == "/detail":
         _log_station(result)
     return result
+
+
+async def proxy(path: str, body: dict) -> dict:
+    """fetch() for request handlers: an unreachable printer becomes a 502."""
+    try:
+        return await fetch(path, body)
+    except aiohttp.ClientError as exc:
+        log.error("Proxy to %s%s failed: %s", PRINTER_BASE, path, exc)
+        raise HTTPException(status_code=502, detail=f"Printer unreachable: {exc}")
 
 
 async def detail() -> dict:
