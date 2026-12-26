@@ -24,10 +24,5 @@ class Settings:
     # Frigate): http://<host>:1984/api/stream.mjpeg?src=<camera>
     CAMERA_STREAM_URL: str | None = os.getenv("CAMERA_STREAM_URL") or None
 
-    # --- Home Assistant (notifications) ---
-    # Only needed outside the add-on, which gets its own access.
-    HA_URL: str = os.getenv("HA_URL", "")
-    HA_TOKEN: str = os.getenv("HA_TOKEN", "")
-
 
 settings = Settings()

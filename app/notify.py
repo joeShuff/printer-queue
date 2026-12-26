@@ -1,23 +1,19 @@
 """
-Per-user print notifications, sent through Home Assistant.
+Per-user print notifications, sent with Apprise (https://appriseit.com).
 
-An admin gives each user one or more Home Assistant notify actions (a phone,
-or a notify group), and each user picks which events they hear about. A
-background task watches the printer and tells the owner of the print on the
-bed. A print we can't trace to a job, such as one started on the printer's
-own screen, goes to the admins.
+Each user saves their own Apprise URLs and picks which events they hear
+about. A background task watches the printer and tells the owner of the print
+on the bed. A print we can't trace to a job, such as one started on the
+printer's own screen, goes to the admins.
 
-As an add-on, Home Assistant is reached through the Supervisor, which needs
-`homeassistant_api: true` in the add-on's config.yaml. Elsewhere, set HA_URL
-and HA_TOKEN.
+The URLs often hold passwords, so nobody but their owner is ever shown them.
 """
 import asyncio
 import logging
-import os
 import re
-from typing import Any
 
 import aiohttp
+import apprise
 from fastapi import HTTPException
 
 from . import access, printer_link, users_db
@@ -36,27 +32,53 @@ EVENTS: dict[str, str] = {
     PROBLEM:  "Printer reported an error",
 }
 
-# Admin setting: the Home Assistant camera whose picture goes with each one.
-CAMERA = "notify_camera"
+# Apprise's own type for each event. Webhooks receive it as "type".
+_TYPES = {
+    FINISHED: apprise.NotifyType.SUCCESS,
+    PAUSED:   apprise.NotifyType.WARNING,
+    PROBLEM:  apprise.NotifyType.FAILURE,
+}
 
+MAX_URLS = 10
 POLL_SECONDS = 10
 # How often to look when the printer is off or nobody wants notifications.
 IDLE_POLL_SECONDS = 60
 
-_TARGET = re.compile(r"notify\.[a-z0-9_]+")
-_CAMERA_ID = re.compile(r"camera\.[a-z0-9_]+")
-# Not places a message can be sent without choosing something else first.
-_NOT_TARGETS = {"notify.send_message", "notify.notify"}
+_ASSET = apprise.AppriseAsset(app_id="Print Queue", app_desc="AD5X Print Queue")
+# Reads and writes key files at paths given in the URL.
+_REFUSED_SCHEMAS = ("vapid",)
 
 
 # -- Input checks -------------------------------------------------------------
 
-def clean_targets(targets: list[str]) -> list[str]:
-    """Valid notify actions without repeats. Raises 422 on anything else."""
-    for t in targets:
-        if not _TARGET.fullmatch(t) or t in _NOT_TARGETS:
-            raise HTTPException(status_code=422, detail=f"Not a Home Assistant notify action: {t}")
-    return list(dict.fromkeys(targets))
+def _service(url: str) -> "apprise.NotifyBase | None":
+    """
+    The Apprise service for a URL, or None if we won't use it. Any user can
+    save a URL, so ones that name a file for the server to read (a Discord
+    ?template=, an FCM ?keyfile=) are refused: they could send it anywhere.
+    """
+    if url.split(":", 1)[0].strip().lower() in _REFUSED_SCHEMAS:
+        return None
+    # Apprise logs a URL it can't read in full, and it may hold a password.
+    apprise.logger.disabled = True
+    try:
+        service = apprise.Apprise.instantiate(url, asset=_ASSET)
+    finally:
+        apprise.logger.disabled = False
+    if service is None or any(isinstance(v, apprise.AppriseAttachment) and len(v) for v in vars(service).values()):
+        return None
+    return service
+
+
+def clean_urls(urls: list[str]) -> list[str]:
+    """Usable Apprise URLs without blanks or repeats. Raises 422 on anything else."""
+    urls = list(dict.fromkeys(u.strip() for u in urls if u.strip()))
+    if len(urls) > MAX_URLS:
+        raise HTTPException(status_code=422, detail=f"You can have up to {MAX_URLS} URLs")
+    for i, url in enumerate(urls, 1):
+        if len(url.splitlines()) > 1 or _service(url) is None:
+            raise HTTPException(status_code=422, detail=f"URL {i} isn't an Apprise URL this server can use")
+    return urls
 
 
 def clean_events(events: list[str]) -> list[str]:
@@ -67,77 +89,25 @@ def clean_events(events: list[str]) -> list[str]:
     return [e for e in EVENTS if e in events]
 
 
-def clean_camera(entity_id: str) -> str:
-    """A camera entity id, or "" for no picture. Raises 422 on anything else."""
-    if entity_id and not _CAMERA_ID.fullmatch(entity_id):
-        raise HTTPException(status_code=422, detail=f"Not a Home Assistant camera: {entity_id}")
-    return entity_id
+# -- Sending ------------------------------------------------------------------
 
-
-# -- Home Assistant -----------------------------------------------------------
-
-class HomeAssistantError(Exception):
-    """Home Assistant can't be used right now. The message is fit for the admin to read."""
-
-
-def _connection() -> tuple[str, str]:
-    """The API's base URL and token."""
-    if settings.HA_URL and settings.HA_TOKEN:
-        return f"{settings.HA_URL.rstrip('/')}/api", settings.HA_TOKEN
-    token = os.getenv("SUPERVISOR_TOKEN")
-    if token:
-        return "http://supervisor/core/api", token
-    raise HomeAssistantError("Not connected to Home Assistant. Outside the add-on, set HA_URL and HA_TOKEN.")
-
-
-async def _ha(method: str, path: str, body: dict | None = None) -> Any:
-    base, token = _connection()
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
-            async with session.request(method, f"{base}{path}", json=body,
-                                       headers={"Authorization": f"Bearer {token}"}) as resp:
-                if resp.status in (401, 403):
-                    raise HomeAssistantError(
-                        "Home Assistant refused access. Update the add-on so it has the Home Assistant API "
-                        "permission, or check HA_TOKEN if you set one.")
-                if resp.status >= 400:
-                    raise HomeAssistantError(f"Home Assistant answered with error {resp.status}")
-                return await resp.json(content_type=None)
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
-        raise HomeAssistantError(f"Can't reach Home Assistant: {exc or type(exc).__name__}") from exc
-
-
-async def options() -> dict[str, Any]:
-    """The notify actions and cameras an admin can choose from."""
-    try:
-        services, states = await asyncio.gather(_ha("GET", "/services"), _ha("GET", "/states"))
-    except HomeAssistantError as exc:
-        return {"available": False, "error": str(exc), "targets": [], "cameras": []}
-    names = next((s["services"] for s in services if s["domain"] == "notify"), {})
-    return {
-        "available": True,
-        "error": None,
-        "targets": sorted({f"notify.{n}" for n in names} - _NOT_TARGETS),
-        "cameras": sorted(s["entity_id"] for s in states if s["entity_id"].startswith("camera.")),
-    }
-
-
-async def send(targets: list[str], title: str, message: str) -> dict[str, str]:
-    """Send to each target. Returns the ones that failed, with why."""
-    body: dict[str, Any] = {"title": title, "message": message}
-    camera = users_db.get_setting(CAMERA)
-    if camera:
-        body["data"] = {"image": f"/api/camera_proxy/{camera}"}
-
-    async def one(target: str) -> tuple[str, str] | None:
-        try:
-            await _ha("POST", f"/services/{target.replace('.', '/', 1)}", body)
+async def send(urls: list[str], title: str, message: str,
+               kind: apprise.NotifyType = apprise.NotifyType.INFO) -> list[str]:
+    """Send to each URL. Names the ones that failed."""
+    async def one(number: int, url: str) -> str | None:
+        service = _service(url)
+        if service is None:
+            return f"URL {number} (no longer supported)"
+        sender = apprise.Apprise(asset=_ASSET)
+        sender.add(service)
+        if await sender.async_notify(body=message, title=title, notify_type=kind):
             return None
-        except HomeAssistantError as exc:
-            log.warning("Notification to %s failed: %s", target, exc)
-            return target, str(exc)
+        # Not the URL itself, nor its host: for some services that's the secret.
+        failed = f"URL {number} ({service.service_name})"
+        log.warning("Notification to %s failed", failed)
+        return failed
 
-    return dict(r for r in await asyncio.gather(*map(one, targets)) if r)
+    return [f for f in await asyncio.gather(*(one(i, u) for i, u in enumerate(urls, 1))) if f]
 
 
 # -- Watching the printer -----------------------------------------------------
@@ -147,11 +117,11 @@ def _print_name(filename: str) -> str:
 
 
 def _recipients(owner_id: int | None, event: str) -> list[str]:
-    """Targets for this event: the owner's, or every admin's for a print with no known owner."""
+    """URLs for this event: the owner's, or every admin's for a print with no known owner."""
     users = users_db.list_users()
     people = [u for u in users if u["id"] == owner_id] or [u for u in users if u["is_admin"]]
     return list(dict.fromkeys(
-        t for u in people if not u["disabled"] and event in u["notify_events"] for t in u["notify_targets"]
+        url for u in people if not u["disabled"] and event in u["notify_events"] for url in u["notify_urls"]
     ))
 
 
@@ -217,14 +187,14 @@ class Watcher:
         if not detail:
             return
         for event in self.update(detail):
-            targets = _recipients(self._owner_id, event)
-            log.info("Print %s: notifying %d target(s)", event, len(targets))
-            await send(targets, *self.message(event))
+            urls = _recipients(self._owner_id, event)
+            log.info("Print %s: notifying %d URL(s)", event, len(urls))
+            await send(urls, *self.message(event), _TYPES[event])
 
 
 def _wanted() -> bool:
     return bool(settings.PRINTER_IP) and any(
-        u["notify_targets"] and u["notify_events"] and not u["disabled"] for u in users_db.list_users())
+        u["notify_urls"] and u["notify_events"] and not u["disabled"] for u in users_db.list_users())
 
 
 async def watch() -> None:

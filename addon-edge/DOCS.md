@@ -16,8 +16,6 @@ Then install **AD5X Print Queue (Edge)**. The first build takes a few minutes.
 
 Open the add-on and press **Rebuild**. It downloads the current `develop` branch and restarts.
 
-Rebuild only updates the app. The add-on's own settings, such as its Home Assistant permissions, come from the branch in the repository URL you added. Without `#develop` on the end that's `main`, so those changes arrive with the next release.
-
 ## Running it alongside the normal add-on
 
 Both add-ons use port 8898 (where OrcaSlicer connects) and the same data folder, `/share/printer-queue`, so the edge build sees your real queue and users. **Stop one before you start the other.** Keep a backup (Admin → Backup) before switching: a newer build may change the database in a way an older one can't read.

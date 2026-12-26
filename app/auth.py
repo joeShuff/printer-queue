@@ -199,8 +199,6 @@ def public_user(user: dict[str, Any]) -> dict[str, Any]:
         "is_admin": user["is_admin"],
         "permissions": list(user.get("permissions") or []),
         "upload_limit": user.get("upload_limit", -1),
-        "notify_targets": list(user.get("notify_targets") or []),
-        "notify_events": list(user.get("notify_events") or []),
         "disabled": user["disabled"],
         "created_at": user["created_at"],
     }

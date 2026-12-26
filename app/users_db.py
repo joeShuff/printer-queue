@@ -25,7 +25,7 @@ def migrate(conn: sqlite3.Connection) -> None:
             disabled      INTEGER NOT NULL DEFAULT 0,
             permissions   TEXT    NOT NULL DEFAULT '',
             upload_limit  INTEGER NOT NULL DEFAULT -1,
-            notify_targets TEXT   NOT NULL DEFAULT '',
+            notify_urls   TEXT    NOT NULL DEFAULT '',
             notify_events TEXT    NOT NULL DEFAULT 'finished',
             created_at    REAL    NOT NULL
         );
@@ -55,9 +55,9 @@ def migrate(conn: sqlite3.Connection) -> None:
         ("permissions", "permissions TEXT NOT NULL DEFAULT ''"),
         # Most queued jobs a user may have at once; -1 is unlimited.
         ("upload_limit", "upload_limit INTEGER NOT NULL DEFAULT -1"),
-        # Comma-separated Home Assistant notify actions, and names from
-        # notify.EVENTS that the user wants to hear about.
-        ("notify_targets", "notify_targets TEXT NOT NULL DEFAULT ''"),
+        # The user's Apprise URLs, one per line, and the comma-separated names
+        # from notify.EVENTS that they want to hear about.
+        ("notify_urls", "notify_urls TEXT NOT NULL DEFAULT ''"),
         ("notify_events", "notify_events TEXT NOT NULL DEFAULT 'finished'"),
     ):
         if col not in user_cols:
@@ -81,8 +81,8 @@ def migrate(conn: sqlite3.Connection) -> None:
         claim_unowned_jobs(admin["id"])
 
 
-# Columns that hold a comma-separated list.
-_LIST_FIELDS = ("permissions", "notify_targets", "notify_events")
+# Columns that hold a list, and what separates its items. URLs can have commas.
+_LIST_FIELDS = {"permissions": ",", "notify_events": ",", "notify_urls": "\n"}
 
 
 def _user_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -91,8 +91,8 @@ def _user_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     d = dict(row)
     d["is_admin"] = bool(d.get("is_admin"))
     d["disabled"] = bool(d.get("disabled"))
-    for k in _LIST_FIELDS:
-        d[k] = [v for v in (d.get(k) or "").split(",") if v]
+    for k, sep in _LIST_FIELDS.items():
+        d[k] = [v for v in (d.get(k) or "").split(sep) if v]
     return d
 
 
@@ -190,9 +190,9 @@ def update_user(user_id: int, **fields: Any) -> None:
     for k in ("is_admin", "disabled"):
         if k in sets:
             sets[k] = 1 if sets[k] else 0
-    for k in _LIST_FIELDS:
+    for k, sep in _LIST_FIELDS.items():
         if k in sets:
-            sets[k] = ",".join(sets[k])
+            sets[k] = sep.join(sets[k])
     with _lock:
         conn = get_conn()
         conn.execute(
