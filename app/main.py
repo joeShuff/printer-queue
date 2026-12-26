@@ -110,7 +110,7 @@ TAGS = [
 ]
 
 from .threemf import extract_meta, extract_thumbnail
-from . import access, auth, camera, db, printer_link, users_db
+from . import access, auth, camera, db, notify, printer_link, users_db
 from .access import owned_job, present_job, queue_scope, who
 from .accounts import router as accounts_router
 from .backup import router as backup_router, sweeper as backup_sweeper
@@ -156,6 +156,13 @@ app.include_router(backup_router)
 @app.on_event("startup")
 async def _start_export_sweeper() -> None:
     asyncio.create_task(backup_sweeper())
+
+
+@app.on_event("startup")
+async def _start_notifier() -> None:
+    # The add-on runs a second copy of the app for ingress. Only one may send.
+    if _os.getenv("INGRESS_MODE") != "true":
+        app.state.notifier = asyncio.create_task(notify.watch(camera_snapshot))
 
 
 # ---------------------------------------------------------------------------
@@ -583,6 +590,44 @@ def _ensure_relay_running() -> None:
         _stream_task = asyncio.create_task(_stream_relay())
 
 
+# Long enough to connect to the camera and get a frame.
+_SNAPSHOT_SECONDS = 10
+
+
+async def camera_snapshot() -> bytes | None:
+    """
+    One JPEG from the camera, or None if it doesn't answer. Goes through the
+    relay, because the printer's camera only takes one connection.
+    """
+    q: asyncio.Queue = asyncio.Queue(maxsize=_CLIENT_FRAME_BACKLOG)
+    _stream_clients.add(q)
+    _ensure_relay_running()
+    try:
+        return await asyncio.wait_for(q.get(), timeout=_SNAPSHOT_SECONDS)
+    except asyncio.TimeoutError:
+        log.warning("No picture from the camera for a notification")
+        return None
+    finally:
+        _stream_clients.discard(q)
+
+
+@app.post("/auth/notifications/test", tags=["Auth"], summary="Send yourself a test notification")
+async def test_notifications(user: dict = Depends(current_user)) -> dict[str, Any]:
+    """With a camera picture, if you may watch the camera right now."""
+    if not user["notify_urls"]:
+        raise HTTPException(status_code=409, detail="Save a URL first")
+    try:
+        may_watch = bool(settings.PRINTER_IP) and await access.may_now(who(user), access.VIEW_CAMERA)
+    except HTTPException:
+        may_watch = False  # printer off, so we can't tell whose print it is
+    picture = await camera_snapshot() if may_watch else None
+    failed = await notify.send(user["notify_urls"], "Print queue test",
+                               "Your print notifications will arrive here.", picture=picture)
+    if failed:
+        raise HTTPException(status_code=502, detail=f"Couldn't send to {', '.join(failed)}")
+    return {"sent": len(user["notify_urls"]), "picture": picture is not None}
+
+
 @app.get("/printer/stream/debug", tags=["Printer"], summary="Debug info for the camera stream (admin)")
 async def camera_stream_debug(_admin: dict = Depends(require_admin)) -> dict[str, Any]:
     """
@@ -768,46 +813,6 @@ async def printer_control(body: ControlRequest, user: dict = Depends(current_use
     return JSONResponse(result)
 
 
-# printerCtl_cmd takes every value at once; this one means "leave it as it is".
-_NO_CHANGE = -200
-# A mistyped Z offset can drive the nozzle into the bed, so move it a little at a time.
-_MAX_Z_STEP = 0.5
-
-
-@app.post("/printer/adjust", tags=["Printer"], summary="Change speed, Z offset or fans during a print")
-async def adjust_print(body: PrintAdjustRequest, user: dict = Depends(current_user)) -> dict[str, Any]:
-    """
-    Adjust the running print. For its owner, admins, and users granted
-    `control_prints`. The Z offset may move by at most 0.5 mm per request.
-    """
-    changes = body.model_dump(exclude_none=True)
-    if not changes:
-        raise HTTPException(status_code=422, detail="Set at least one value")
-
-    detail = await printer_link.detail()
-    if not access.may(who(user), access.CONTROL_PRINTS, detail):
-        raise HTTPException(status_code=403, detail=access.FORBIDDEN)
-    if str(detail.get("status", "")).lower() != "printing":
-        raise HTTPException(status_code=409, detail="These can only be changed while printing")
-    if body.z_offset is not None:
-        current = float(detail.get("zAxisCompensation") or 0)
-        if abs(body.z_offset - current) > _MAX_Z_STEP + 1e-6:
-            raise HTTPException(status_code=422, detail=f"Change the Z offset by at most {_MAX_Z_STEP} mm at a time")
-
-    result = await printer_link.proxy("/control", {
-        **printer_link.printer_auth(),
-        "payload": {"cmd": "printerCtl_cmd", "args": {
-            "zAxisCompensation": changes.get("z_offset", _NO_CHANGE),
-            "speed":             changes.get("speed", _NO_CHANGE),
-            "chamberFan":        changes.get("chamber_fan", _NO_CHANGE),
-            "coolingFan":        changes.get("cooling_fan", _NO_CHANGE),
-        }},
-    })
-    if result.get("code") != 0:
-        raise HTTPException(status_code=502, detail=result.get("message", "Printer rejected the change"))
-    return {"success": True, **changes}
-
-
 @app.post("/printer/temperature", tags=["Printer"], summary="Set bed and nozzle target temperatures")
 async def set_printer_temperature(
     body: TemperatureControlRequest, _user: dict = Depends(require_permission(access.SET_TEMPERATURE))
@@ -848,6 +853,46 @@ async def set_printer_temperature(
     if result.get("code") != 0:
         raise HTTPException(status_code=502, detail=result.get("message", "Printer rejected temperature settings"))
     return {"success": True, "bed_temp": body.bed_temp, "nozzle_temp": body.nozzle_temp, "printer_response": result}
+
+
+# printerCtl_cmd takes every value at once; this one means "leave it as it is".
+_NO_CHANGE = -200
+# A mistyped Z offset can drive the nozzle into the bed, so move it a little at a time.
+_MAX_Z_STEP = 0.5
+
+
+@app.post("/printer/adjust", tags=["Printer"], summary="Change speed, Z offset or fans during a print")
+async def adjust_print(body: PrintAdjustRequest, user: dict = Depends(current_user)) -> dict[str, Any]:
+    """
+    Adjust the running print. For its owner, admins, and users granted
+    `control_prints`. The Z offset may move by at most 0.5 mm per request.
+    """
+    changes = body.model_dump(exclude_none=True)
+    if not changes:
+        raise HTTPException(status_code=422, detail="Set at least one value")
+
+    detail = await printer_link.detail()
+    if not access.may(who(user), access.CONTROL_PRINTS, detail):
+        raise HTTPException(status_code=403, detail=access.FORBIDDEN)
+    if str(detail.get("status", "")).lower() != "printing":
+        raise HTTPException(status_code=409, detail="These can only be changed while printing")
+    if body.z_offset is not None:
+        current = float(detail.get("zAxisCompensation") or 0)
+        if abs(body.z_offset - current) > _MAX_Z_STEP + 1e-6:
+            raise HTTPException(status_code=422, detail=f"Change the Z offset by at most {_MAX_Z_STEP} mm at a time")
+
+    result = await printer_link.proxy("/control", {
+        **printer_link.printer_auth(),
+        "payload": {"cmd": "printerCtl_cmd", "args": {
+            "zAxisCompensation": changes.get("z_offset", _NO_CHANGE),
+            "speed":             changes.get("speed", _NO_CHANGE),
+            "chamberFan":        changes.get("chamber_fan", _NO_CHANGE),
+            "coolingFan":        changes.get("cooling_fan", _NO_CHANGE),
+        }},
+    })
+    if result.get("code") != 0:
+        raise HTTPException(status_code=502, detail=result.get("message", "Printer rejected the change"))
+    return {"success": True, **changes}
 
 
 @app.get("/printer/detail", tags=["Printer"], summary="Full raw detail response from printer (admin)")
