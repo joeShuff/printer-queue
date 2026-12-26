@@ -102,7 +102,7 @@ TAGS = [
 ]
 
 from .threemf import extract_meta, extract_thumbnail
-from . import access, auth, camera, db, printer_link, users_db
+from . import access, auth, camera, db, notify, printer_link, users_db
 from .access import owned_job, present_job, queue_scope, who
 from .accounts import router as accounts_router
 from .backup import router as backup_router, sweeper as backup_sweeper
@@ -148,6 +148,13 @@ app.include_router(backup_router)
 @app.on_event("startup")
 async def _start_export_sweeper() -> None:
     asyncio.create_task(backup_sweeper())
+
+
+@app.on_event("startup")
+async def _start_notifier() -> None:
+    # The add-on runs a second copy of the app for ingress. Only one may send.
+    if _os.getenv("INGRESS_MODE") != "true":
+        app.state.notifier = asyncio.create_task(notify.watch(camera_snapshot))
 
 
 # ---------------------------------------------------------------------------
@@ -573,6 +580,44 @@ def _ensure_relay_running() -> None:
     global _stream_task
     if _stream_task is None or _stream_task.done():
         _stream_task = asyncio.create_task(_stream_relay())
+
+
+# Long enough to connect to the camera and get a frame.
+_SNAPSHOT_SECONDS = 10
+
+
+async def camera_snapshot() -> bytes | None:
+    """
+    One JPEG from the camera, or None if it doesn't answer. Goes through the
+    relay, because the printer's camera only takes one connection.
+    """
+    q: asyncio.Queue = asyncio.Queue(maxsize=_CLIENT_FRAME_BACKLOG)
+    _stream_clients.add(q)
+    _ensure_relay_running()
+    try:
+        return await asyncio.wait_for(q.get(), timeout=_SNAPSHOT_SECONDS)
+    except asyncio.TimeoutError:
+        log.warning("No picture from the camera for a notification")
+        return None
+    finally:
+        _stream_clients.discard(q)
+
+
+@app.post("/auth/notifications/test", tags=["Auth"], summary="Send yourself a test notification")
+async def test_notifications(user: dict = Depends(current_user)) -> dict[str, Any]:
+    """With a camera picture, if you may watch the camera right now."""
+    if not user["notify_urls"]:
+        raise HTTPException(status_code=409, detail="Save a URL first")
+    try:
+        may_watch = bool(settings.PRINTER_IP) and await access.may_now(who(user), access.VIEW_CAMERA)
+    except HTTPException:
+        may_watch = False  # printer off, so we can't tell whose print it is
+    picture = await camera_snapshot() if may_watch else None
+    failed = await notify.send(user["notify_urls"], "Print queue test",
+                               "Your print notifications will arrive here.", picture=picture)
+    if failed:
+        raise HTTPException(status_code=502, detail=f"Couldn't send to {', '.join(failed)}")
+    return {"sent": len(user["notify_urls"]), "picture": picture is not None}
 
 
 @app.get("/printer/stream/debug", tags=["Printer"], summary="Debug info for the camera stream (admin)")
