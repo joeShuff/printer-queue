@@ -66,6 +66,7 @@ The server acts as a **transparent proxy** between OrcaSlicer and your printer:
 - 🖼️ **Model thumbnails** — extracted from `.gcode.3mf`, correct plate selected automatically
 - ✏️ **Change filament** — reassign IFS slots on queued jobs before dispatch
 - ⏸️ **Printer controls** — pause, resume, cancel, clear platform, light toggle
+- 🔔 **Notifications per user** — each person hears about their own prints, through Home Assistant
 - 📱 **Mobile-friendly UI** — responsive layout
 - 🔄 **Per-job actions** — Send Now, Requeue, Remove
 - 🐳 **Docker** — single container, multi-arch (`amd64` + `arm64`)
@@ -141,6 +142,7 @@ Everyone gets their own queue. Users only see their own prints; the admin sees e
 - **One printer, one order.** Jobs print in one shared order. A user can drag their own jobs around, but only within the places they already hold, so nobody can jump ahead of someone else. The admin can reorder everything and is the only one who can press **Send Next**. A user can **Send Now** only when the printer is idle and their job is next.
 - **Your own print.** While your job is on the printer you can see it, watch the camera, switch the light, pause, resume or cancel it, and clear the platform when it's done. Everyone else sees "Another user's print" with no name, thumbnail or camera; progress and temperatures stay visible. Prints started from the printer's own screen count as someone else's.
 - **Permissions.** Admins can do everything. From the admin page, **Permissions** on a user grants any of: clear the bed, pause/resume/cancel, see the print, watch the camera, or switch the light for *anyone's* print; set temperatures; change IFS filament; and send their own jobs ahead of other people's. The same panel sets the most jobs they can have queued at once (empty means unlimited).
+- **Notifications.** Each user hears about their own prints through Home Assistant. In the admin page, **Notifications** on a user picks where theirs go: any Home Assistant notify action, such as a phone or a notify group, and as many as you like. Users then choose the events (finished, paused, printer error) from their account; only finished is on at first. A print that wasn't started from the queue notifies the admins. Messages include the print's name, whoever's device they go to. This works out of the box in the Home Assistant add-on; elsewhere set `HA_URL` and `HA_TOKEN`.
 - **History.** Everyone always sees their own sent and removed jobs.
 - **Home Assistant and scripts** use an API token, created from your account (click your name in the header). Send it as `Authorization: Bearer <token>`. A token acts as its owner, so use an admin's token for `/queue/next`. Viewers that can't send headers can watch the camera at `/printer/stream?token=<token>`; with a regular user's token that only works during their own prints unless they've been granted the camera.
 
@@ -208,6 +210,8 @@ Also available on your running server at:
 | `PRINTER_SERIAL` | ✅ | — | Serial number from LAN mode screen |
 | `PRINTER_CHECK_CODE` | ✅ | — | Check code from LAN mode screen |
 | `DATA_DIR` | — | `./data` / `/data` in Docker | Storage directory |
+| `HA_URL` | — | — | Home Assistant address for notifications, e.g. `http://192.168.1.10:8123`. Not needed in the add-on |
+| `HA_TOKEN` | — | — | A Home Assistant long-lived access token, used with `HA_URL` |
 
 ---
 
@@ -223,6 +227,7 @@ printer-queue/
 │   ├── db.py           # SQLite queue store (jobs)
 │   ├── printer_link.py # Requests to the printer's LAN API
 │   ├── main.py         # FastAPI application
+│   ├── notify.py       # Watches the printer and notifies each print's owner via Home Assistant
 │   ├── threemf.py      # .gcode.3mf metadata + thumbnail extractor
 │   ├── users_db.py     # Users, sessions, API tokens, settings
 │   └── ui.html         # Self-contained React UI (served at GET /)

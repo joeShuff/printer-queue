@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from . import access, auth, users_db
+from . import access, auth, notify, users_db
 from .auth import current_user, require_admin
 
 router = APIRouter()
@@ -29,6 +29,13 @@ class TokenCreate(BaseModel):
 class SettingsUpdate(BaseModel):
     allow_signups: bool | None = None
     admins_see_other_prints: bool | None = None
+    notify_camera: str | None = Field(None, example="camera.printer",
+                                      description="Home Assistant camera whose picture goes with notifications; empty for none")
+
+
+class NotifyEvents(BaseModel):
+    events: list[str] = Field(..., example=["finished", "problem"],
+                              description="Replaces your choice (see /auth/notifications)")
 
 
 class UserUpdate(BaseModel):
@@ -39,6 +46,8 @@ class UserUpdate(BaseModel):
                                           description="Replaces the user's granted permissions (see /admin/permissions)")
     upload_limit: int | None = Field(None, ge=-1, example=3,
                                      description="Most jobs they can have queued at once; -1 is unlimited. Admins have no limit.")
+    notify_targets: list[str] | None = Field(None, example=["notify.joe_devices"],
+                                             description="Home Assistant notify actions their notifications go to (see /admin/notifications)")
 
 
 def signups_allowed() -> bool:
@@ -161,6 +170,21 @@ async def regenerate_slicer_code(user: dict = Depends(current_user)) -> dict[str
     return {"slicer_code": code}
 
 
+@router.get("/auth/notifications", tags=["Auth"], summary="Your print notifications")
+async def get_notifications(user: dict = Depends(current_user)) -> dict[str, Any]:
+    """An admin picks the targets; you pick the events."""
+    return {
+        "targets": user["notify_targets"],
+        "events": [{"name": k, "description": v, "on": k in user["notify_events"]} for k, v in notify.EVENTS.items()],
+    }
+
+
+@router.put("/auth/notifications", tags=["Auth"], summary="Choose which events you're notified about")
+async def put_notifications(body: NotifyEvents, user: dict = Depends(current_user)) -> dict[str, Any]:
+    users_db.update_user(user["id"], notify_events=notify.clean_events(body.events))
+    return await get_notifications(users_db.get_user(user["id"]))  # type: ignore[arg-type]
+
+
 @router.get("/auth/tokens", tags=["Auth"], summary="List your API tokens")
 async def list_tokens(user: dict = Depends(current_user)) -> dict[str, Any]:
     return {"tokens": users_db.list_api_tokens(user["id"])}
@@ -200,6 +224,7 @@ def _settings() -> dict[str, Any]:
     return {
         "allow_signups": signups_allowed(),
         "admins_see_other_prints": access.admins_see_other_prints(),
+        "notify_camera": users_db.get_setting(notify.CAMERA, ""),
     }
 
 
@@ -209,6 +234,8 @@ async def put_settings(body: SettingsUpdate, _admin: dict = Depends(require_admi
         users_db.set_setting("allow_signups", "true" if body.allow_signups else "false")
     if body.admins_see_other_prints is not None:
         users_db.set_setting(access.ADMINS_SEE_OTHER_PRINTS, "true" if body.admins_see_other_prints else "false")
+    if body.notify_camera is not None:
+        users_db.set_setting(notify.CAMERA, notify.clean_camera(body.notify_camera))
     return _settings()
 
 
@@ -252,6 +279,8 @@ async def update_user(user_id: int, body: UserUpdate, admin: dict = Depends(requ
         changes["permissions"] = access.clean_permissions(body.permissions)
     if body.upload_limit is not None:
         changes["upload_limit"] = body.upload_limit
+    if body.notify_targets is not None:
+        changes["notify_targets"] = notify.clean_targets(body.notify_targets)
     if body.password is not None:
         auth.validate_password(body.password)
         changes["password_hash"] = auth.hash_password(body.password)
@@ -259,6 +288,26 @@ async def update_user(user_id: int, body: UserUpdate, admin: dict = Depends(requ
     if changes.get("disabled") or "password_hash" in changes:
         users_db.delete_user_sessions(user_id)
     return {"user": auth.public_user(users_db.get_user(user_id))}  # type: ignore[arg-type]
+
+
+@router.get("/admin/notifications", tags=["Admin"], summary="Home Assistant notify actions and cameras to choose from")
+async def notification_options(_admin: dict = Depends(require_admin)) -> dict[str, Any]:
+    """`available` is false, with the reason in `error`, if Home Assistant can't be used."""
+    return await notify.options()
+
+
+@router.post("/admin/users/{user_id}/notify-test", tags=["Admin"], summary="Send a test notification to a user's targets")
+async def test_notification(user_id: int, _admin: dict = Depends(require_admin)) -> dict[str, Any]:
+    target = users_db.get_user(user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if not target["notify_targets"]:
+        raise HTTPException(status_code=409, detail="Choose where their notifications go first")
+    failed = await notify.send(target["notify_targets"], "Print queue test",
+                               f"{target['username']}'s print notifications will arrive here.")
+    if failed:
+        raise HTTPException(status_code=502, detail="; ".join(f"{t}: {why}" for t, why in failed.items()))
+    return {"sent": target["notify_targets"]}
 
 
 @router.delete("/admin/users/{user_id}", tags=["Admin"], summary="Delete a user")

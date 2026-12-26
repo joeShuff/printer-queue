@@ -25,6 +25,8 @@ def migrate(conn: sqlite3.Connection) -> None:
             disabled      INTEGER NOT NULL DEFAULT 0,
             permissions   TEXT    NOT NULL DEFAULT '',
             upload_limit  INTEGER NOT NULL DEFAULT -1,
+            notify_targets TEXT   NOT NULL DEFAULT '',
+            notify_events TEXT    NOT NULL DEFAULT 'finished',
             created_at    REAL    NOT NULL
         );
         CREATE TABLE IF NOT EXISTS sessions (
@@ -53,6 +55,10 @@ def migrate(conn: sqlite3.Connection) -> None:
         ("permissions", "permissions TEXT NOT NULL DEFAULT ''"),
         # Most queued jobs a user may have at once; -1 is unlimited.
         ("upload_limit", "upload_limit INTEGER NOT NULL DEFAULT -1"),
+        # Comma-separated Home Assistant notify actions, and names from
+        # notify.EVENTS that the user wants to hear about.
+        ("notify_targets", "notify_targets TEXT NOT NULL DEFAULT ''"),
+        ("notify_events", "notify_events TEXT NOT NULL DEFAULT 'finished'"),
     ):
         if col not in user_cols:
             try:
@@ -75,13 +81,18 @@ def migrate(conn: sqlite3.Connection) -> None:
         claim_unowned_jobs(admin["id"])
 
 
+# Columns that hold a comma-separated list.
+_LIST_FIELDS = ("permissions", "notify_targets", "notify_events")
+
+
 def _user_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
     d = dict(row)
     d["is_admin"] = bool(d.get("is_admin"))
     d["disabled"] = bool(d.get("disabled"))
-    d["permissions"] = [p for p in (d.get("permissions") or "").split(",") if p]
+    for k in _LIST_FIELDS:
+        d[k] = [v for v in (d.get(k) or "").split(",") if v]
     return d
 
 
@@ -169,8 +180,8 @@ def count_active_admins() -> int:
 
 
 def update_user(user_id: int, **fields: Any) -> None:
-    """Update any of: password_hash, is_admin, disabled, slicer_code, permissions (a list), upload_limit."""
-    unknown = set(fields) - {"password_hash", "is_admin", "disabled", "slicer_code", "permissions", "upload_limit"}
+    """Update any of: password_hash, is_admin, disabled, slicer_code, upload_limit, or a list for any of _LIST_FIELDS."""
+    unknown = set(fields) - {"password_hash", "is_admin", "disabled", "slicer_code", "upload_limit", *_LIST_FIELDS}
     if unknown:
         raise ValueError(f"update_user: unknown fields {sorted(unknown)}")
     sets = dict(fields)
@@ -179,8 +190,9 @@ def update_user(user_id: int, **fields: Any) -> None:
     for k in ("is_admin", "disabled"):
         if k in sets:
             sets[k] = 1 if sets[k] else 0
-    if "permissions" in sets:
-        sets["permissions"] = ",".join(sets["permissions"])
+    for k in _LIST_FIELDS:
+        if k in sets:
+            sets[k] = ",".join(sets[k])
     with _lock:
         conn = get_conn()
         conn.execute(

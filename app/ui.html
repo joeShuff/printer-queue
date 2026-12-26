@@ -1585,6 +1585,14 @@ function AccountModal({ me, onClose, onLogout, toast }) {
   const [tokenName, setTokenName] = useState("");
   const [newToken, setNewToken] = useState(null);
 
+  const [notif, setNotif] = useState(null);
+  useEffect(() => { api("/auth/notifications").then(setNotif).catch(()=>{}); }, []);
+  async function toggleEvent(name) {
+    const events = notif.events.filter(e => e.name === name ? !e.on : e.on).map(e => e.name);
+    try { setNotif(await api("/auth/notifications", {method:"PUT", body:{events}})); }
+    catch (e) { toast(e.message, "error"); }
+  }
+
   const loadTokens = useCallback(() => api("/auth/tokens").then(d => setTokens(d.tokens)).catch(()=>{}), []);
   useEffect(() => { loadTokens(); }, [loadTokens]);
 
@@ -1631,6 +1639,24 @@ function AccountModal({ me, onClose, onLogout, toast }) {
             Uploads sent with this code go to your queue. Use the Connect button on the printer card for the full OrcaSlicer settings.
           </p>
         </section>
+
+        {notif && (
+          <section>
+            <SectionTitle>Notifications</SectionTitle>
+            <p style={{fontSize:12,color:C.textMuted,marginBottom:4,lineHeight:1.45,overflowWrap:"anywhere"}}>
+              {notif.targets.length
+                ? <>About your own prints, sent to {notif.targets.join(", ")}.</>
+                : me.is_admin ? "Choose where yours go in Admin, under Notifications on your name."
+                : "Nothing is sent yet. Ask an admin to choose where yours go."}
+            </p>
+            {notif.events.map(e => (
+              <div key={e.name} style={{display:"flex",alignItems:"center",gap:12,padding:"7px 0"}}>
+                <span style={{fontSize:13,color:C.textPri,flex:1}}>{e.description}</span>
+                <Switch on={e.on} label={e.description} onClick={() => toggleEvent(e.name)}/>
+              </div>
+            ))}
+          </section>
+        )}
 
         <form onSubmit={changePassword}>
           <SectionTitle>Change password</SectionTitle>
@@ -1704,6 +1730,40 @@ function UploadLimit({ u, onSave }) {
              value={draft} onChange={e => setDraft(e.target.value)} style={{...inputStyle(C),width:110}}/>
       <Btn size="sm" variant="primary" disabled={!changed} onClick={() => onSave(value)}>Save</Btn>
     </form>
+  );
+}
+
+// Where one user's notifications go (inside the admin modal). `ha` is
+// /admin/notifications: what Home Assistant offers, or why it can't be used.
+function NotifyTargets({ u, ha, saving, onSave, onTest }) {
+  const C = useC();
+  const [testing, setTesting] = useState(false);
+  const chosen = u.notify_targets;
+  // Keep showing a saved target Home Assistant no longer lists, so it can be removed.
+  const missing = chosen.filter(t => !ha.targets.includes(t));
+  return (
+    <div style={{marginTop:8,padding:"8px 12px",background:C.bg,border:`1px solid ${C.border}`,borderRadius:8}}>
+      <div style={{fontSize:12,color:C.textMuted,marginBottom:4}}>
+        Notifications about {u.username}'s prints go to:
+      </div>
+      {!ha.available && <div role="alert" style={{fontSize:13,color:C.error,padding:"6px 0"}}>{ha.error}</div>}
+      <div style={{maxHeight:260,overflowY:"auto"}}>
+        {[...missing, ...ha.targets].map(t => (
+          <label key={t} style={{display:"flex",alignItems:"center",gap:10,padding:"7px 0",fontSize:13,color:C.textPri,cursor:"pointer"}}>
+            <input type="checkbox" checked={chosen.includes(t)} disabled={saving}
+                   onChange={() => onSave(chosen.includes(t) ? chosen.filter(x => x !== t) : [...chosen, t])}
+                   style={{width:18,height:18,accentColor:C.teal,flexShrink:0,margin:0}}/>
+            <span style={{overflowWrap:"anywhere"}}>{t.replace("notify.", "")}</span>
+            {ha.available && missing.includes(t) && <span style={{fontSize:11,color:C.error}}>Not in Home Assistant any more</span>}
+          </label>
+        ))}
+      </div>
+      <div style={{display:"flex",alignItems:"center",gap:10,marginTop:6,flexWrap:"wrap"}}>
+        <span style={{fontSize:12,color:C.textMuted,flex:"1 1 200px"}}>{u.username} picks which events from their account. Messages include the print's name.</span>
+        <Btn size="sm" loading={testing} disabled={!chosen.length || saving}
+             onClick={async () => { setTesting(true); try { await onTest(); } finally { setTesting(false); } }}>Send test</Btn>
+      </div>
+    </div>
   );
 }
 
@@ -1821,6 +1881,13 @@ function AdminModal({ me, onClose, toast }) {
   // reload, so a second click can't send a list built from stale data.
   const [savingFor, setSavingFor] = useState(null);
   const [allPerms, setAllPerms] = useState([]);
+  const [notifyFor, setNotifyFor] = useState(null);
+  const [ha, setHa] = useState(null);
+  // Separate from load(), so a slow Home Assistant doesn't hold up the page.
+  useEffect(() => {
+    api("/admin/notifications").then(setHa)
+      .catch(e => setHa({available:false, error:e.message, targets:[], cameras:[]}));
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -1832,6 +1899,19 @@ function AdminModal({ me, onClose, toast }) {
 
   async function toggleSetting(name) {
     try { setSettingsState(await api("/admin/settings", {method:"PUT", body:{[name]:!settingsState[name]}})); }
+    catch (e) { toast(e.message, "error"); }
+  }
+  async function setCamera(notify_camera) {
+    try { setSettingsState(await api("/admin/settings", {method:"PUT", body:{notify_camera}})); }
+    catch (e) { toast(e.message, "error"); }
+  }
+  async function setTargets(u, notify_targets) {
+    setSavingFor(u.id);
+    try { await patch(u, {notify_targets}, `Saved where ${u.username}'s notifications go`); }
+    finally { setSavingFor(null); }
+  }
+  async function testNotify(u) {
+    try { await api(`/admin/users/${u.id}/notify-test`, {method:"POST"}); toast("Test sent"); }
     catch (e) { toast(e.message, "error"); }
   }
   async function patch(u, body, msg) {
@@ -1884,6 +1964,20 @@ function AdminModal({ me, onClose, toast }) {
         </section>
 
         <section>
+          <SectionTitle>Notifications</SectionTitle>
+          {!ha ? <div style={{fontSize:12,color:C.textMuted}}>Connecting to Home Assistant…</div>
+           : !ha.available ? <div role="alert" style={{fontSize:13,color:C.error}}>{ha.error}</div>
+           : <Field label="Camera picture" hint="Sent with each notification. Choose where each person's go with Notifications on their name below.">
+               <select value={settingsState?.notify_camera || ""} disabled={!settingsState}
+                       onChange={e => setCamera(e.target.value)} style={inputStyle(C)}>
+                 <option value="">No picture</option>
+                 {[...new Set([...(settingsState?.notify_camera ? [settingsState.notify_camera] : []), ...ha.cameras])]
+                   .map(c => <option key={c} value={c}>{c}</option>)}
+               </select>
+             </Field>}
+        </section>
+
+        <section>
           <SectionTitle>Users</SectionTitle>
           <div style={{display:"flex",flexDirection:"column"}}>
             {users.map(u => {
@@ -1906,6 +2000,7 @@ function AdminModal({ me, onClose, toast }) {
                       {!self && <Btn size="sm" variant="ghost" onClick={() => patch(u, {is_admin:!u.is_admin}, u.is_admin ? `${u.username} is no longer an admin` : `${u.username} is now an admin`)}>
                         {u.is_admin ? "Remove admin" : "Make admin"}</Btn>}
                       {!u.is_admin && <Btn size="sm" variant="ghost" aria-expanded={permsFor === u.id} onClick={() => setPermsFor(permsFor === u.id ? null : u.id)}>Permissions</Btn>}
+                      <Btn size="sm" variant="ghost" aria-expanded={notifyFor === u.id} onClick={() => setNotifyFor(notifyFor === u.id ? null : u.id)}>Notifications</Btn>
                       {!self && <Btn size="sm" variant="ghost" onClick={() => { setResetFor(resetFor === u.id ? null : u.id); setResetPw(""); }}>Reset password</Btn>}
                       {!self && <Btn size="sm" variant="ghost" onClick={() => patch(u, {disabled:!u.disabled}, u.disabled ? `${u.username} enabled` : `${u.username} disabled`)}>
                         {u.disabled ? "Enable" : "Disable"}</Btn>}
@@ -1927,6 +2022,10 @@ function AdminModal({ me, onClose, toast }) {
                         limit < 0 ? `${u.username} can queue any number of jobs` : `${u.username} can queue up to ${limit} job${limit === 1 ? "" : "s"} at once`)}/>
                       <div style={{fontSize:12,color:C.textMuted,marginTop:4}}>They can always watch the camera and switch the light during their own prints.</div>
                     </div>
+                  )}
+                  {notifyFor === u.id && ha && (
+                    <NotifyTargets u={u} ha={ha} saving={savingFor === u.id}
+                                   onSave={targets => setTargets(u, targets)} onTest={() => testNotify(u)}/>
                   )}
                   {resetFor === u.id && (
                     <form onSubmit={async e => { e.preventDefault(); if (await patch(u, {password:resetPw}, `Password reset for ${u.username}`)) setResetFor(null); }}

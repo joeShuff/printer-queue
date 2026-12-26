@@ -37,6 +37,18 @@ The first time you open the queue you create the admin account. Existing prints 
 
 The queue has its own logins, separate from Home Assistant users, so you log in once inside the HA panel too.
 
+### Notifications
+
+The add-on can tell each user about their own prints, using the notify actions already in your Home Assistant.
+
+1. In the queue, open **Admin**. Under **Notifications**, choose a camera if you want its picture sent too.
+2. Press **Notifications** on a user and tick where theirs go, such as `mobile_app_pixel` or a notify group. **Send test** checks it.
+3. Each user picks the events from their account (click your name): print finished, print paused, printer error. Only finished is on at first.
+
+Prints that weren't started from the queue notify the admins. If you already have automations that announce prints, turn them off or you'll be told twice. Only `notify.<name>` actions are listed, not notify entities used through `notify.send_message`. Camera pictures are documented for Android phones.
+
+If the page says Home Assistant refused access, the installed add-on is older than this feature: update it.
+
 ### Home Assistant automations
 
 Calls to the queue API now need a token. Create one from your account in the queue UI (an admin's token for `/queue/next`) and send it as a header:

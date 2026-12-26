@@ -28,7 +28,8 @@ arch:
 # No `image:` — Home Assistant builds this add-on itself from the Dockerfile
 # here, which downloads the develop branch. Press Rebuild to update it.
 
-homeassistant_api: false
+# Lists notify actions and cameras, and sends print notifications
+homeassistant_api: true
 hassio_api: false
 
 # Persistent storage — survives addon updates
