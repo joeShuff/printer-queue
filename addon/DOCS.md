@@ -37,6 +37,12 @@ The first time you open the queue you create the admin account. Existing prints 
 
 The queue has its own logins, separate from Home Assistant users, so you log in once inside the HA panel too.
 
+### Notifications
+
+Each user can be told when their own print finishes, pauses or hits an error. Click your name in the queue and add your [Apprise URLs](https://appriseit.com/services/). To handle them in a Home Assistant automation, use a webhook: `json://homeassistant:8123/api/webhook/<your webhook id>`. The [README](https://github.com/joeShuff/printer-queue#notifications-through-home-assistant) has an example automation that adds a camera picture.
+
+If you already have automations that announce prints, turn them off or you'll be told twice.
+
 ### Home Assistant automations
 
 Calls to the queue API now need a token. Create one from your account in the queue UI (an admin's token for `/queue/next`) and send it as a header:

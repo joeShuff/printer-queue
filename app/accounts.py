@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from . import access, auth, users_db
+from . import access, auth, notify, users_db
 from .auth import current_user, require_admin
 
 router = APIRouter()
@@ -29,6 +29,13 @@ class TokenCreate(BaseModel):
 class SettingsUpdate(BaseModel):
     allow_signups: bool | None = None
     admins_see_other_prints: bool | None = None
+
+
+class NotificationsUpdate(BaseModel):
+    urls: list[str] | None = Field(None, example=["json://homeassistant:8123/api/webhook/my-prints"],
+                                   description="Replaces your Apprise URLs")
+    events: list[str] | None = Field(None, example=["finished", "problem"],
+                                     description="Replaces your choice of events")
 
 
 class UserUpdate(BaseModel):
@@ -159,6 +166,36 @@ async def regenerate_slicer_code(user: dict = Depends(current_user)) -> dict[str
     code = auth.new_slicer_code()
     users_db.update_user(user["id"], slicer_code=code)
     return {"slicer_code": code}
+
+
+@router.get("/auth/notifications", tags=["Auth"], summary="Your print notifications")
+async def get_notifications(user: dict = Depends(current_user)) -> dict[str, Any]:
+    """Your Apprise URLs, which only you can see, and the events they're told about."""
+    return {
+        "urls": user["notify_urls"],
+        "events": [{"name": k, "description": v, "on": k in user["notify_events"]} for k, v in notify.EVENTS.items()],
+    }
+
+
+@router.put("/auth/notifications", tags=["Auth"], summary="Change where your notifications go, or which you get")
+async def put_notifications(body: NotificationsUpdate, user: dict = Depends(current_user)) -> dict[str, Any]:
+    changes: dict[str, Any] = {}
+    if body.urls is not None:
+        changes["notify_urls"] = notify.clean_urls(body.urls)
+    if body.events is not None:
+        changes["notify_events"] = notify.clean_events(body.events)
+    users_db.update_user(user["id"], **changes)
+    return await get_notifications(users_db.get_user(user["id"]))  # type: ignore[arg-type]
+
+
+@router.post("/auth/notifications/test", tags=["Auth"], summary="Send yourself a test notification")
+async def test_notifications(user: dict = Depends(current_user)) -> dict[str, Any]:
+    if not user["notify_urls"]:
+        raise HTTPException(status_code=409, detail="Save a URL first")
+    failed = await notify.send(user["notify_urls"], "Print queue test", "Your print notifications will arrive here.")
+    if failed:
+        raise HTTPException(status_code=502, detail=f"Couldn't send to {', '.join(failed)}")
+    return {"sent": len(user["notify_urls"])}
 
 
 @router.get("/auth/tokens", tags=["Auth"], summary="List your API tokens")

@@ -66,6 +66,7 @@ The server acts as a **transparent proxy** between OrcaSlicer and your printer:
 - 🖼️ **Model thumbnails** — extracted from `.gcode.3mf`, correct plate selected automatically
 - ✏️ **Change filament** — reassign IFS slots on queued jobs before dispatch
 - ⏸️ **Printer controls** — pause, resume, cancel, clear platform, light toggle
+- 🔔 **Notifications per user** — each person hears about their own prints, on any service [Apprise](https://appriseit.com/services/) supports
 - 📱 **Mobile-friendly UI** — responsive layout
 - 🔄 **Per-job actions** — Send Now, Requeue, Remove
 - 🐳 **Docker** — single container, multi-arch (`amd64` + `arm64`)
@@ -141,8 +142,51 @@ Everyone gets their own queue. Users only see their own prints; the admin sees e
 - **One printer, one order.** Jobs print in one shared order. A user can drag their own jobs around, but only within the places they already hold, so nobody can jump ahead of someone else. The admin can reorder everything and is the only one who can press **Send Next**. A user can **Send Now** only when the printer is idle and their job is next.
 - **Your own print.** While your job is on the printer you can see it, watch the camera, switch the light, pause, resume or cancel it, and clear the platform when it's done. Everyone else sees "Another user's print" with no name, thumbnail or camera; progress and temperatures stay visible. Prints started from the printer's own screen count as someone else's.
 - **Permissions.** Admins can do everything. From the admin page, **Permissions** on a user grants any of: clear the bed, pause/resume/cancel, see the print, watch the camera, or switch the light for *anyone's* print; set temperatures; change IFS filament; and send their own jobs ahead of other people's. The same panel sets the most jobs they can have queued at once (empty means unlimited).
+- **Notifications.** Click your name in the header and add one or more [Apprise URLs](https://appriseit.com/services/), then pick the events: finished, paused, printer error. Only finished is on at first. You hear about your own prints; a print that wasn't started from the queue notifies the admins. Only you can see your URLs. To use Home Assistant, see [Notifications through Home Assistant](#notifications-through-home-assistant).
 - **History.** Everyone always sees their own sent and removed jobs.
 - **Home Assistant and scripts** use an API token, created from your account (click your name in the header). Send it as `Authorization: Bearer <token>`. A token acts as its owner, so use an admin's token for `/queue/next`. Viewers that can't send headers can watch the camera at `/printer/stream?token=<token>`; with a regular user's token that only works during their own prints unless they've been granted the camera.
+
+---
+
+## Notifications through Home Assistant
+
+Send the message to a webhook and let an automation decide what to do with it, such as adding a camera picture.
+
+1. In your account in the queue, add this URL, with an ID of your own that's hard to guess:
+
+   ```
+   json://homeassistant:8123/api/webhook/my-prints-8f3k2
+   ```
+
+   `homeassistant` works from the add-on. From Docker, use Home Assistant's IP address. Use `jsons://` if Home Assistant is served over HTTPS.
+
+2. Create the automation in Home Assistant:
+
+   ```yaml
+   alias: Print notifications
+   mode: queued
+   triggers:
+     - trigger: webhook
+       webhook_id: my-prints-8f3k2
+       allowed_methods: [POST]
+       local_only: true
+   actions:
+     - action: camera.snapshot
+       target:
+         entity_id: camera.printer
+       data:
+         filename: /config/www/print.jpg
+     - action: notify.my_devices
+       data:
+         title: "{{ trigger.json.title }}"
+         message: "{{ trigger.json.message }}"
+         data:
+           image: "/local/print.jpg?{{ now().timestamp() }}"
+   ```
+
+3. Press **Send test** in the queue. Home Assistant accepts a webhook even when no automation uses its ID, so check the notification really arrives.
+
+`trigger.json.type` is `success` when a print finishes, `warning` when it pauses, `failure` for a printer error and `info` for a test. Anyone can use their own webhook, or share one and add `?:who=emma` to the URL, which arrives as `trigger.json.who`.
 
 ---
 
@@ -223,6 +267,7 @@ printer-queue/
 │   ├── db.py           # SQLite queue store (jobs)
 │   ├── printer_link.py # Requests to the printer's LAN API
 │   ├── main.py         # FastAPI application
+│   ├── notify.py       # Watches the printer and notifies each print's owner with Apprise
 │   ├── threemf.py      # .gcode.3mf metadata + thumbnail extractor
 │   ├── users_db.py     # Users, sessions, API tokens, settings
 │   └── ui.html         # Self-contained React UI (served at GET /)

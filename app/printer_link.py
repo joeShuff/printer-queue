@@ -18,15 +18,20 @@ def printer_auth() -> dict[str, str]:
     return {"serialNumber": settings.PRINTER_SERIAL, "checkCode": settings.PRINTER_CHECK_CODE}
 
 
-async def proxy(path: str, body: dict) -> dict:
-    url = f"{PRINTER_BASE}{path}"
+async def fetch(path: str, body: dict) -> dict:
+    """POST to the printer. Raises aiohttp's own errors if it can't be reached."""
     timeout = aiohttp.ClientTimeout(total=10)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(f"{PRINTER_BASE}{path}", json=body) as resp:
+            return await resp.json(content_type=None)
+
+
+async def proxy(path: str, body: dict) -> dict:
+    """fetch() for request handlers: an unreachable printer becomes a 502."""
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(url, json=body) as resp:
-                return await resp.json(content_type=None)
+        return await fetch(path, body)
     except aiohttp.ClientError as exc:
-        log.error("Proxy to %s failed: %s", url, exc)
+        log.error("Proxy to %s%s failed: %s", PRINTER_BASE, path, exc)
         raise HTTPException(status_code=502, detail=f"Printer unreachable: {exc}")
 
 

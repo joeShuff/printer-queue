@@ -102,7 +102,7 @@ TAGS = [
 ]
 
 from .threemf import extract_meta, extract_thumbnail
-from . import access, auth, camera, db, printer_link, users_db
+from . import access, auth, camera, db, notify, printer_link, users_db
 from .access import owned_job, present_job, queue_scope, who
 from .accounts import router as accounts_router
 from .backup import router as backup_router, sweeper as backup_sweeper
@@ -148,6 +148,13 @@ app.include_router(backup_router)
 @app.on_event("startup")
 async def _start_export_sweeper() -> None:
     asyncio.create_task(backup_sweeper())
+
+
+@app.on_event("startup")
+async def _start_notifier() -> None:
+    # The add-on runs a second copy of the app for ingress. Only one may send.
+    if _os.getenv("INGRESS_MODE") != "true":
+        app.state.notifier = asyncio.create_task(notify.watch())
 
 
 # ---------------------------------------------------------------------------

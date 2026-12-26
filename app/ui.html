@@ -1632,6 +1632,8 @@ function AccountModal({ me, onClose, onLogout, toast }) {
           </p>
         </section>
 
+        <NotificationSection toast={toast}/>
+
         <form onSubmit={changePassword}>
           <SectionTitle>Change password</SectionTitle>
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
@@ -1684,6 +1686,59 @@ function AccountModal({ me, onClose, onLogout, toast }) {
         </div>
       </div>
     </Modal>
+  );
+}
+
+// ── Notifications (inside the account modal) ──────────────────────────────────
+function NotificationSection({ toast }) {
+  const C = useC();
+  const [saved, setSaved] = useState(null);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState("");   // "save" or "test" while that runs
+  useEffect(() => {
+    api("/auth/notifications").then(d => { setSaved(d); setDraft(d.urls.join("\n")); }).catch(e => toast(e.message, "error"));
+  }, []);
+  if (!saved) return null;
+
+  const urls = draft.split("\n").map(u => u.trim()).filter(Boolean);
+  const changed = urls.join("\n") !== saved.urls.join("\n");
+  async function run(kind, fn) {
+    setBusy(kind);
+    try { await fn(); } catch (e) { toast(e.message, "error"); } finally { setBusy(""); }
+  }
+  const saveUrls = () => run("save", async () => {
+    const d = await api("/auth/notifications", {method:"PUT", body:{urls}});
+    setSaved(d); setDraft(d.urls.join("\n")); toast(d.urls.length ? "Notifications saved" : "Notifications turned off");
+  });
+  const test = () => run("test", async () => {
+    await api("/auth/notifications/test", {method:"POST"}); toast("Test sent. Check it arrived.");
+  });
+  const toggle = name => run("event", async () => {
+    const events = saved.events.filter(e => e.name === name ? !e.on : e.on).map(e => e.name);
+    setSaved(await api("/auth/notifications", {method:"PUT", body:{events}}));
+  });
+
+  return (
+    <section>
+      <SectionTitle>Notifications</SectionTitle>
+      <label htmlFor="notify-urls" style={{display:"block",fontSize:12,color:C.textMuted,marginBottom:6,lineHeight:1.45}}>
+        About your own prints. Add <a href="https://appriseit.com/services/" target="_blank" rel="noopener noreferrer" style={{color:C.teal}}>Apprise URLs</a>, one per line. Only you can see them.
+      </label>
+      <textarea id="notify-urls" rows={3} value={draft} onChange={e => setDraft(e.target.value)}
+                spellCheck={false} autoCapitalize="off" autoCorrect="off"
+                placeholder="json://homeassistant:8123/api/webhook/my-prints"
+                style={{...inputStyle(C),fontFamily:"'IBM Plex Mono',monospace",fontSize:13,resize:"vertical",wordBreak:"break-all"}}/>
+      <div style={{display:"flex",gap:8,margin:"8px 0"}}>
+        <Btn size="sm" variant="primary" loading={busy === "save"} disabled={!changed || !!busy} onClick={saveUrls}>Save</Btn>
+        <Btn size="sm" loading={busy === "test"} disabled={changed || !saved.urls.length || !!busy} onClick={test}>Send test</Btn>
+      </div>
+      {saved.events.map(e => (
+        <div key={e.name} style={{display:"flex",alignItems:"center",gap:12,padding:"7px 0"}}>
+          <span style={{fontSize:13,color:C.textPri,flex:1}}>{e.description}</span>
+          <Switch on={e.on} label={e.description} disabled={!!busy} onClick={() => toggle(e.name)}/>
+        </div>
+      ))}
+    </section>
   );
 }
 
