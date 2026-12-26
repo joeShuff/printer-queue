@@ -1711,7 +1711,8 @@ function NotificationSection({ toast }) {
     setSaved(d); setDraft(d.urls.join("\n")); toast(d.urls.length ? "Notifications saved" : "Notifications turned off");
   });
   const test = () => run("test", async () => {
-    await api("/auth/notifications/test", {method:"POST"}); toast("Test sent. Check it arrived.");
+    const d = await api("/auth/notifications/test", {method:"POST"});
+    toast(d.picture ? "Test sent. Check it arrived." : "Test sent without a camera picture. Check it arrived.");
   });
   const toggle = name => run("event", async () => {
     const events = saved.events.filter(e => e.name === name ? !e.on : e.on).map(e => e.name);
@@ -1722,7 +1723,7 @@ function NotificationSection({ toast }) {
     <section>
       <SectionTitle>Notifications</SectionTitle>
       <label htmlFor="notify-urls" style={{display:"block",fontSize:12,color:C.textMuted,marginBottom:6,lineHeight:1.45}}>
-        About your own prints. Add <a href="https://appriseit.com/services/" target="_blank" rel="noopener noreferrer" style={{color:C.teal}}>Apprise URLs</a>, one per line. Only you can see them.
+        About your own prints. Add <a href="https://appriseit.com/services/" target="_blank" rel="noopener noreferrer" style={{color:C.teal}}>Apprise URLs</a>, one per line. Only you can see them. A camera picture is included on services that take one.
       </label>
       <textarea id="notify-urls" rows={3} value={draft} onChange={e => setDraft(e.target.value)}
                 spellCheck={false} autoCapitalize="off" autoCorrect="off"

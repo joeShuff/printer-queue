@@ -188,16 +188,6 @@ async def put_notifications(body: NotificationsUpdate, user: dict = Depends(curr
     return await get_notifications(users_db.get_user(user["id"]))  # type: ignore[arg-type]
 
 
-@router.post("/auth/notifications/test", tags=["Auth"], summary="Send yourself a test notification")
-async def test_notifications(user: dict = Depends(current_user)) -> dict[str, Any]:
-    if not user["notify_urls"]:
-        raise HTTPException(status_code=409, detail="Save a URL first")
-    failed = await notify.send(user["notify_urls"], "Print queue test", "Your print notifications will arrive here.")
-    if failed:
-        raise HTTPException(status_code=502, detail=f"Couldn't send to {', '.join(failed)}")
-    return {"sent": len(user["notify_urls"])}
-
-
 @router.get("/auth/tokens", tags=["Auth"], summary="List your API tokens")
 async def list_tokens(user: dict = Depends(current_user)) -> dict[str, Any]:
     return {"tokens": users_db.list_api_tokens(user["id"])}

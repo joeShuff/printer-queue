@@ -6,11 +6,17 @@ about. A background task watches the printer and tells the owner of the print
 on the bed. A print we can't trace to a job, such as one started on the
 printer's own screen, goes to the admins.
 
+If there's a camera, the message goes with a picture from it, on services that
+take pictures.
+
 The URLs often hold passwords, so nobody but their owner is ever shown them.
 """
 import asyncio
 import logging
 import re
+import tempfile
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 
 import aiohttp
 import apprise
@@ -91,16 +97,36 @@ def clean_events(events: list[str]) -> list[str]:
 
 # -- Sending ------------------------------------------------------------------
 
+# Takes a JPEG from the camera, or returns None if there isn't one to be had.
+Snapshot = Callable[[], Awaitable[bytes | None]]
+
+
 async def send(urls: list[str], title: str, message: str,
-               kind: apprise.NotifyType = apprise.NotifyType.INFO) -> list[str]:
-    """Send to each URL. Names the ones that failed."""
+               kind: apprise.NotifyType = apprise.NotifyType.INFO, picture: bytes | None = None) -> list[str]:
+    """Send to each URL, with the picture where the service takes one. Names the ones that failed."""
+    if not picture:
+        return await _send(urls, title, message, kind, None)
+    # A real file, as some services can't send an attachment held in memory.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "print.jpg"
+        path.write_bytes(picture)
+        return await _send(urls, title, message, kind, str(path))
+
+
+async def _send(urls: list[str], title: str, message: str, kind: apprise.NotifyType, picture: str | None) -> list[str]:
     async def one(number: int, url: str) -> str | None:
         service = _service(url)
         if service is None:
             return f"URL {number} (no longer supported)"
         sender = apprise.Apprise(asset=_ASSET)
         sender.add(service)
-        if await sender.async_notify(body=message, title=title, notify_type=kind):
+        text = {"body": message, "title": title, "notify_type": kind}
+        if picture and service.attachment_support:
+            if await sender.async_notify(**text, attach=picture):
+                return None
+            # Perhaps the picture was refused. Better a message twice than none.
+            log.info("URL %d (%s) failed with a picture; trying without", number, service.service_name)
+        if await sender.async_notify(**text):
             return None
         # Not the URL itself, nor its host: for some services that's the secret.
         failed = f"URL {number} ({service.service_name})"
@@ -182,14 +208,15 @@ class Watcher:
         during = f" during {name}" if self._file else ""
         return "Printer needs attention", f"The printer reported an error{code}{during}."
 
-    async def poll(self) -> None:
+    async def poll(self, snapshot: Snapshot) -> None:
         detail = (await printer_link.fetch("/detail", printer_link.printer_auth())).get("detail")
         if not detail:
             return
         for event in self.update(detail):
             urls = _recipients(self._owner_id, event)
             log.info("Print %s: notifying %d URL(s)", event, len(urls))
-            await send(urls, *self.message(event), _TYPES[event])
+            if urls:
+                await send(urls, *self.message(event), _TYPES[event], await snapshot())
 
 
 def _wanted() -> bool:
@@ -197,14 +224,14 @@ def _wanted() -> bool:
         u["notify_urls"] and u["notify_events"] and not u["disabled"] for u in users_db.list_users())
 
 
-async def watch() -> None:
+async def watch(snapshot: Snapshot) -> None:
     """Runs for the life of the app."""
     watcher = Watcher()
     while True:
         delay = IDLE_POLL_SECONDS
         try:
             if _wanted():
-                await watcher.poll()
+                await watcher.poll(snapshot)
                 delay = POLL_SECONDS
             else:
                 watcher = Watcher()  # don't act on an old reading when switched back on

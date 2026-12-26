@@ -1,13 +1,16 @@
 """Per-user notifications: who is told about what, and that Apprise delivers it."""
 import asyncio
+import base64
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db, main, notify, users_db
+from app import camera, db, main, notify, users_db
+from app.config import settings
 
 from .conftest import add_job
 
@@ -16,13 +19,14 @@ NAME = "benchy.gcode.3mf"
 
 @pytest.fixture
 def hook():
-    """A real local webhook server. `got` lists (path, JSON body); /broken answers 500."""
+    """A real local webhook server. `got` lists (path, JSON body); /broken answers
+    500, and so does /nopicture when it gets a picture."""
     got = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            broken = self.path == "/broken"
+            broken = self.path == "/broken" or (self.path == "/nopicture" and bool(body.get("attachments")))
             if not broken:
                 got.append((self.path, body))
             self.send_response(500 if broken else 200)
@@ -56,7 +60,7 @@ def _queue_print(owner_id, name=NAME):
     return job
 
 
-def _run(monkeypatch, *readings, file=NAME):
+def _run(monkeypatch, *readings, file=NAME, picture=None):
     """Feed the watcher a series of /detail readings: a status, or a dict."""
     queue = [{"printFileName": file, **(r if isinstance(r, dict) else {"status": r})} for r in readings]
 
@@ -66,9 +70,12 @@ def _run(monkeypatch, *readings, file=NAME):
     monkeypatch.setattr(notify.printer_link, "fetch", fetch)
     watcher = notify.Watcher()
 
+    async def snapshot():
+        return picture
+
     async def go():
         for _ in readings:
-            await watcher.poll()
+            await watcher.poll(snapshot)
 
     asyncio.run(go())
 
@@ -155,6 +162,107 @@ def test_each_event_has_its_apprise_type(people, hook, monkeypatch):
     assert [body["type"] for _, body in hook.got] == ["warning", "failure", "success"]
 
 
+JPEG = b"\xff\xd8\xff picture \xff\xd9"
+
+
+def test_picture_goes_with_the_message(people, hook, monkeypatch):
+    _queue_print(people[1].user["id"])
+    _run(monkeypatch, "printing", "completed", picture=JPEG)
+    (attached,) = hook.got[0][1]["attachments"]
+    assert (attached["filename"], attached["mimetype"]) == ("print.jpg", "image/jpeg")
+    assert base64.b64decode(attached["base64"]) == JPEG
+
+
+def test_picture_can_be_left_out_of_a_webhook(user_client, hook, monkeypatch):
+    user_client.put("/auth/notifications", json={"urls": [hook.at("bob") + "?:attachments=&:who=bob"]})
+    _queue_print(user_client.user["id"])
+    _run(monkeypatch, "printing", "completed", picture=JPEG)
+    assert "attachments" not in hook.got[0][1] and hook.got[0][1]["who"] == "bob"
+
+
+def test_message_still_arrives_if_the_picture_is_refused(user_client, hook, monkeypatch):
+    user_client.put("/auth/notifications", json={"urls": [hook.at("nopicture")]})
+    _queue_print(user_client.user["id"])
+    _run(monkeypatch, "printing", "completed", picture=JPEG)
+    assert _titles(hook) == [("nopicture", "Print finished")]
+
+
+@pytest.fixture
+def printer_camera(monkeypatch):
+    """A printer on Bob's or Joe's print, whose camera gives JPEG. Lists the pictures taken."""
+    state = {"detail": {}, "taken": 0}
+
+    async def proxy(path, body):
+        return {"code": 0, "detail": state["detail"]}
+
+    async def snapshot():
+        state["taken"] += 1
+        return JPEG
+
+    monkeypatch.setattr(settings, "PRINTER_IP", "10.0.0.2")
+    monkeypatch.setattr(main.printer_link, "proxy", proxy)
+    monkeypatch.setattr(main, "camera_snapshot", snapshot)
+    return state
+
+
+def test_test_message_only_has_a_picture_you_may_see(people, hook, printer_camera):
+    admin, bob = people
+    printer_camera["detail"] = {"status": "printing", "printFileName": NAME}
+    _queue_print(admin.user["id"])
+    assert bob.post("/auth/notifications/test").json()["picture"] is False
+    assert printer_camera["taken"] == 0 and hook.got[0][1]["attachments"] == []
+    _queue_print(bob.user["id"])
+    assert bob.post("/auth/notifications/test").json()["picture"] is True
+    assert len(hook.got[1][1]["attachments"]) == 1
+
+
+def test_snapshot_reads_one_frame_from_the_stream(monkeypatch):
+    class Stream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", camera.CONTENT_TYPE)
+            self.end_headers()
+            try:
+                while True:
+                    self.wfile.write(camera.part(JPEG))
+                    time.sleep(0.02)
+            except OSError:
+                pass  # the relay hung up once it had its frame
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Stream)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(settings, "CAMERA_STREAM_URL", f"http://127.0.0.1:{server.server_port}/")
+    monkeypatch.setattr(main, "_stream_url", None)
+    monkeypatch.setattr(main, "_stream_task", None)
+
+    async def go():
+        frame = await main.camera_snapshot()
+        await asyncio.wait_for(main._stream_task, timeout=5)  # nobody left watching, so it stops
+        return frame
+
+    try:
+        assert asyncio.run(go()) == JPEG
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert not main._stream_clients
+
+
+def test_snapshot_gives_up_without_a_camera(monkeypatch):
+    async def no_camera():
+        return None
+
+    monkeypatch.setattr(main, "_fetch_stream_url", no_camera)
+    monkeypatch.setattr(main, "_stream_url", None)
+    monkeypatch.setattr(main, "_stream_task", None)
+    monkeypatch.setattr(main, "_SNAPSHOT_SECONDS", 0.2)
+    assert asyncio.run(main.camera_snapshot()) is None
+    assert not main._stream_clients
+
+
 def test_urls_are_private_to_their_owner(people, hook):
     admin, bob = people
     url = hook.at("bob")
@@ -224,7 +332,7 @@ def test_test_message(user_client, hook):
 def test_only_one_addon_process_watches(client, monkeypatch, ingress):
     started = []
 
-    async def fake_watch():
+    async def fake_watch(snapshot):
         started.append(1)
 
     monkeypatch.setattr(notify, "watch", fake_watch)

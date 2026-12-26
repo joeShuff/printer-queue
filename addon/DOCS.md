@@ -39,7 +39,7 @@ The queue has its own logins, separate from Home Assistant users, so you log in 
 
 ### Notifications
 
-Each user can be told when their own print finishes, pauses or hits an error. Click your name in the queue and add your [Apprise URLs](https://appriseit.com/services/). To handle them in a Home Assistant automation, use a webhook: `json://homeassistant:8123/api/webhook/<your webhook id>`. The [README](https://github.com/joeShuff/printer-queue#notifications-through-home-assistant) has an example automation that adds a camera picture.
+Each user can be told when their own print finishes, pauses or hits an error. Click your name in the queue and add your [Apprise URLs](https://appriseit.com/services/). Services that take pictures, such as Discord, Telegram and ntfy, get one from the camera too. To handle them in a Home Assistant automation, use a webhook: `json://homeassistant:8123/api/webhook/<your webhook id>?:attachments=`. The [README](https://github.com/joeShuff/printer-queue#notifications-through-home-assistant) has an example automation that takes its own camera picture.
 
 If you already have automations that announce prints, turn them off or you'll be told twice.
 
