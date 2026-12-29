@@ -24,6 +24,7 @@ from fastapi import HTTPException
 
 from . import access, printer_link, users_db
 from .config import settings
+from .printer_errors import filament_out
 
 log = logging.getLogger("notify")
 
@@ -160,6 +161,7 @@ class Watcher:
     def __init__(self) -> None:
         self._status: str | None = None
         self._error = ""
+        self._filament_out: dict | None = None
         self._printing = False  # a print has been under way since the last one ended
         self._owner_id: int | None = None
         self._file = ""
@@ -171,6 +173,7 @@ class Watcher:
         first, last = self._status is None, self._status
         last_error = self._error
         self._status, self._error = status, error
+        self._filament_out = filament_out(detail)
 
         if status in ("printing", "pausing", "pause", "paused"):
             if not self._printing:
@@ -203,6 +206,8 @@ class Watcher:
         if event == FINISHED:
             return "Print finished", f"{name} has finished printing."
         if event == PAUSED:
+            if self._filament_out and not self._filament_out["refilled"]:
+                return "Print paused", f"{name} is paused. Slot {self._filament_out['slot']} ran out of filament."
             return "Print paused", f"{name} is paused."
         code = f" ({self._error})" if self._error else ""
         during = f" during {name}" if self._file else ""
