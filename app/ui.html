@@ -2326,6 +2326,13 @@ function Root() {
   }
 
   const C = makepalette(dark);
+  // Text without its own colour inherits from <body>, and native controls follow
+  // color-scheme, so both have to change with the theme.
+  useLayoutEffect(() => {
+    document.documentElement.style.colorScheme = dark ? "dark" : "light";
+    document.body.style.color = C.textPri;
+    document.body.style.background = C.bg;
+  }, [dark]);
   let body;
   if (!state) {
     body = <div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",color:C.textMuted,fontSize:14}}>
