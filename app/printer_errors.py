@@ -142,12 +142,13 @@ def describe(code: str) -> dict[str, str] | None:
     return {"message": message, "url": _WIKI + anchor}
 
 
-def runout_slot(detail: dict) -> int | None:
+def empty_slot(detail: dict) -> int | None:
     """
-    The IFS slot whose filament ran out and paused the print, or None.
+    The IFS slot in use, if the print is paused and that slot is empty. Else None.
 
-    The printer sends no error code for this, though its own screen says so.
-    What /detail does show is a paused print whose loaded slot is empty.
+    This is all /detail shows when a slot runs out: the printer's own screen
+    says so, but there's no error code or other field for it. It doesn't prove
+    why the print paused, so say only that the slot is empty.
     """
     if str(detail.get("status") or "").lower() not in ("pause", "paused"):
         return None

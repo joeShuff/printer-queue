@@ -3,7 +3,7 @@ import pytest
 
 from app import printer_link
 from app.config import settings
-from app.printer_errors import describe, runout_slot
+from app.printer_errors import describe, empty_slot
 
 from .test_permissions import _grant
 
@@ -74,18 +74,18 @@ def _out_of_filament(**changes):
         }, **changes}
 
 
-def test_runout_slot():
-    assert runout_slot(_out_of_filament()) == 1
+def test_empty_slot():
+    assert empty_slot(_out_of_filament()) == 1
     # Slot 4 is empty too, but it isn't the one in use.
     refilled = _out_of_filament()
     refilled["matlStationInfo"]["slotInfos"][0]["hasFilament"] = True
-    assert runout_slot(refilled) is None
-    assert runout_slot(_out_of_filament(status="printing")) is None
-    assert runout_slot(_out_of_filament(status="ready")) is None
+    assert empty_slot(refilled) is None
+    assert empty_slot(_out_of_filament(status="printing")) is None
+    assert empty_slot(_out_of_filament(status="ready")) is None
     nothing_loaded = _out_of_filament()
     nothing_loaded["matlStationInfo"]["currentLoadSlot"] = 0
-    assert runout_slot(nothing_loaded) is None
-    assert runout_slot({"status": "pause"}) is None
+    assert empty_slot(nothing_loaded) is None
+    assert empty_slot({"status": "pause"}) is None
 
 
 def test_status_names_the_empty_slot(admin_client, monkeypatch):
@@ -95,4 +95,4 @@ def test_status_names_the_empty_slot(admin_client, monkeypatch):
     monkeypatch.setattr(printer_link, "proxy", fake_proxy)
     monkeypatch.setattr(settings, "PRINTER_IP", "10.0.0.2")
     p = admin_client.get("/queue/status").json()["printer"]
-    assert p["runout_slot"] == 1 and p["error_code"] == ""
+    assert p["empty_slot"] == 1 and p["error_code"] == ""
