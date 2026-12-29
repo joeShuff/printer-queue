@@ -102,7 +102,7 @@ TAGS = [
 ]
 
 from .threemf import extract_meta, extract_thumbnail
-from . import access, auth, camera, db, notify, printer_link, users_db
+from . import access, auth, camera, db, notify, printer_link, station_log, users_db
 from .access import owned_job, present_job, queue_scope, who
 from .accounts import router as accounts_router
 from .backup import router as backup_router, sweeper as backup_sweeper
@@ -156,6 +156,12 @@ async def _start_notifier() -> None:
     # The add-on runs a second copy of the app for ingress. Only one may send.
     if _os.getenv("INGRESS_MODE") != "true":
         app.state.notifier = asyncio.create_task(notify.watch(camera_snapshot))
+
+
+@app.on_event("startup")
+async def _start_station_log() -> None:
+    if _os.getenv("INGRESS_MODE") != "true":  # one copy is enough
+        app.state.station_log = asyncio.create_task(station_log.watch())
 
 
 # ---------------------------------------------------------------------------
