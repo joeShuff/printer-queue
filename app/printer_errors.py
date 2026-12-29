@@ -142,20 +142,25 @@ def describe(code: str) -> dict[str, str] | None:
     return {"message": message, "url": _WIKI + anchor}
 
 
-def empty_slot(detail: dict) -> int | None:
+def filament_out(detail: dict) -> dict | None:
     """
-    The IFS slot in use, if the print is paused and that slot is empty. Else None.
+    The IFS slot in use, and whether it has filament again, if the print is
+    paused with no filament at the extruder. Else None.
 
-    This is all /detail shows when a slot runs out: the printer's own screen
-    says so, but there's no error code or other field for it. It doesn't prove
-    why the print paused, so say only that the slot is empty.
+    The printer sends no error code when a slot runs out, though its own
+    screen says so. What changes is hasRightFilament, the extruder's sensor:
+    checked on a real AD5X, it's false after a runout and stays true when
+    someone pauses by hand.
     """
     if str(detail.get("status") or "").lower() not in ("pause", "paused"):
+        return None
+    # An error code, such as a feeding timeout, has its own explanation.
+    if detail.get("hasRightFilament") is not False or detail.get("errorCode"):
         return None
     matl = detail.get("matlStationInfo") or {}
     # Not currentSlot, which doesn't follow colour changes. 0 means none.
     loaded = matl.get("currentLoadSlot")
     for slot in matl.get("slotInfos") or []:
-        if loaded and slot.get("slotId") == loaded and not slot.get("hasFilament", True):
-            return loaded
+        if loaded and slot.get("slotId") == loaded:
+            return {"slot": loaded, "refilled": bool(slot.get("hasFilament"))}
     return None

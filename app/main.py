@@ -109,7 +109,7 @@ from .backup import router as backup_router, sweeper as backup_sweeper
 from .auth import current_user, require_admin, require_permission
 from .filament_colours import AD5X_PALETTE, snap_to_ad5x_palette
 from .config import settings
-from .printer_errors import describe, empty_slot
+from .printer_errors import describe, filament_out
 from .version import __version__
 
 logging.basicConfig(level=logging.INFO)
@@ -1044,7 +1044,7 @@ async def queue_status(user: dict = Depends(current_user)) -> dict[str, Any]:
                 "z_offset":           detail.get("zAxisCompensation", 0),
                 "error_code":         detail.get("errorCode", ""),
                 "error":              describe(detail.get("errorCode", "")),
-                "empty_slot":         empty_slot(detail),
+                "filament_out":       filament_out(detail),
                 "door_open":          detail.get("doorStatus", "close") == "open",
                 "has_camera":         bool(settings.CAMERA_STREAM_URL or detail.get("cameraStreamUrl")),
                 "estimated_right_len": detail.get("estimatedRightLen", 0),

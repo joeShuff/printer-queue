@@ -3,7 +3,7 @@ import pytest
 
 from app import printer_link
 from app.config import settings
-from app.printer_errors import describe, empty_slot
+from app.printer_errors import describe, filament_out
 
 from .test_permissions import _grant
 
@@ -62,7 +62,7 @@ def test_dismiss_needs_control_prints(admin_client, user_client, failing):
 def _out_of_filament(**changes):
     """What a real AD5X reported when slot 1 ran out during a print."""
     return {
-        "status": "pause", "errorCode": "", "hasMatlStation": True,
+        "status": "pause", "errorCode": "", "hasMatlStation": True, "hasRightFilament": False,
         "matlStationInfo": {
             "currentLoadSlot": 1, "currentSlot": 1, "slotCnt": 4, "stateAction": 6, "stateStep": 0,
             "slotInfos": [
@@ -74,18 +74,23 @@ def _out_of_filament(**changes):
         }, **changes}
 
 
-def test_empty_slot():
-    assert empty_slot(_out_of_filament()) == 1
-    # Slot 4 is empty too, but it isn't the one in use.
+def test_filament_out():
+    """Each step as a real AD5X reported it, from running out to printing again."""
+    assert filament_out(_out_of_filament()) == {"slot": 1, "refilled": False}
     refilled = _out_of_filament()
     refilled["matlStationInfo"]["slotInfos"][0]["hasFilament"] = True
-    assert empty_slot(refilled) is None
-    assert empty_slot(_out_of_filament(status="printing")) is None
-    assert empty_slot(_out_of_filament(status="ready")) is None
-    nothing_loaded = _out_of_filament()
-    nothing_loaded["matlStationInfo"]["currentLoadSlot"] = 0
-    assert empty_slot(nothing_loaded) is None
-    assert empty_slot({"status": "pause"}) is None
+    assert filament_out(refilled) == {"slot": 1, "refilled": True}
+    assert filament_out({**refilled, "status": "heating"}) is None
+    assert filament_out({**refilled, "status": "printing", "hasRightFilament": True}) is None
+    # Paused by hand.
+    assert filament_out({**refilled, "hasRightFilament": True}) is None
+
+
+def test_filament_out_needs_the_sensor_and_a_slot():
+    assert filament_out(_out_of_filament(hasRightFilament=None)) is None
+    assert filament_out(_out_of_filament(errorCode="E0100")) is None
+    assert filament_out(_out_of_filament(matlStationInfo={"currentLoadSlot": 0, "slotInfos": []})) is None
+    assert filament_out({"status": "pause", "hasRightFilament": False}) is None
 
 
 def test_status_names_the_empty_slot(admin_client, monkeypatch):
@@ -95,4 +100,4 @@ def test_status_names_the_empty_slot(admin_client, monkeypatch):
     monkeypatch.setattr(printer_link, "proxy", fake_proxy)
     monkeypatch.setattr(settings, "PRINTER_IP", "10.0.0.2")
     p = admin_client.get("/queue/status").json()["printer"]
-    assert p["empty_slot"] == 1 and p["error_code"] == ""
+    assert p["filament_out"] == {"slot": 1, "refilled": False} and p["error_code"] == ""

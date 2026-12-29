@@ -851,10 +851,14 @@ function PrinterPanel({
           </div>
         )}
 
-        {/* The slot in use is empty. The printer sends no error code for a runout */}
-        {printer?.empty_slot && (
-          <div role="alert" style={{margin:"12px 16px",padding:"10px 14px",borderRadius:6,background:C.errorBg,color:C.error,fontSize:13}}>
-            Paused. Slot {printer.empty_slot} is empty.
+        {/* Paused with no filament at the extruder. The printer sends no error code for this */}
+        {printer?.filament_out && (
+          <div role="alert" style={{margin:"12px 16px",padding:"10px 14px",borderRadius:6,fontSize:13,
+                                    background:printer.filament_out.refilled ? C.warningBg : C.errorBg,
+                                    color:printer.filament_out.refilled ? C.warning : C.error}}>
+            {printer.filament_out.refilled
+              ? `There's no filament at the extruder, but slot ${printer.filament_out.slot} is loaded. Resume to continue the print.`
+              : `Slot ${printer.filament_out.slot} ran out of filament. Put in new filament, then resume.`}
           </div>
         )}
 
