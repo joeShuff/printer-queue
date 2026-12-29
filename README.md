@@ -69,6 +69,7 @@ The server acts as a **transparent proxy** between OrcaSlicer and your printer:
 - 🔔 **Notifications per user** — each person hears about their own prints, on any service [Apprise](https://appriseit.com/services/) supports
 - 📱 **Mobile-friendly UI** — responsive layout
 - 🔄 **Per-job actions** — Send Now, Requeue, Remove
+- 🩺 **Readable printer errors** — what an error code means, a link to the fix, and a Dismiss button. If a slot runs out of filament mid-print, it says which one
 - 🐳 **Docker** — single container, multi-arch (`amd64` + `arm64`)
 
 ---
