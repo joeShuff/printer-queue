@@ -851,6 +851,13 @@ function PrinterPanel({
           </div>
         )}
 
+        {/* Filament runout: the printer pauses but sends no error code */}
+        {printer?.runout_slot && (
+          <div role="alert" style={{margin:"12px 16px",padding:"10px 14px",borderRadius:6,background:C.errorBg,color:C.error,fontSize:13}}>
+            Slot {printer.runout_slot} is out of filament. Put in new filament to carry on with the print.
+          </div>
+        )}
+
         {/* Controls */}
         <div style={{padding:"12px 16px",display:"flex",gap:8,flexWrap:"wrap",borderTop:`1px solid ${C.border}`}}>
           {active && canControl && (

@@ -133,6 +133,13 @@ def test_pause_and_error_each_told_once(people, hook, monkeypatch):
     assert hook.got[1][1]["message"] == "The printer reported an error (E0100) during benchy."
 
 
+def test_pause_names_the_slot_that_ran_out(people, hook, monkeypatch):
+    _queue_print(people[1].user["id"])
+    empty = {"currentLoadSlot": 1, "slotInfos": [{"slotId": 1, "hasFilament": False}]}
+    _run(monkeypatch, "printing", {"status": "pause", "matlStationInfo": empty})
+    assert [body["message"] for _, body in hook.got] == ["benchy is paused: slot 1 is out of filament."]
+
+
 def test_error_between_prints_goes_to_admins(people, hook, monkeypatch):
     _queue_print(people[1].user["id"])
     _run(monkeypatch, "printing", "cancel",

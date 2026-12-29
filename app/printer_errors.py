@@ -140,3 +140,21 @@ def describe(code: str) -> dict[str, str] | None:
         return None
     message, anchor = _ERRORS[code]
     return {"message": message, "url": _WIKI + anchor}
+
+
+def runout_slot(detail: dict) -> int | None:
+    """
+    The IFS slot whose filament ran out and paused the print, or None.
+
+    The printer sends no error code for this, though its own screen says so.
+    What /detail does show is a paused print whose loaded slot is empty.
+    """
+    if str(detail.get("status") or "").lower() not in ("pause", "paused"):
+        return None
+    matl = detail.get("matlStationInfo") or {}
+    # Not currentSlot, which doesn't follow colour changes. 0 means none.
+    loaded = matl.get("currentLoadSlot")
+    for slot in matl.get("slotInfos") or []:
+        if loaded and slot.get("slotId") == loaded and not slot.get("hasFilament", True):
+            return loaded
+    return None
